@@ -9,8 +9,8 @@ service cloud.firestore {
     function isAdmin() {
       return isAuthenticated()
         && (
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
-          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.admin == true
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') == 'admin'
+          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('admin', false) == true
         );
     }
 
@@ -133,9 +133,43 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
+    // Weekly email data model: settings/default (schedule and sender configuration),
+    // editions/{weekId} (versioned content; recipients/actions subcollections),
+    // subscribers/{uid} (permission + email hash), suppressions/{emailHash},
+    // tokens/{tokenHash}, events/{eventHash}, tests/{id}, metrics/{promptId}.
+    // All weeklyEmail* paths are server-only. Callable functions validate schemas,
+    // permissions and transitions. No client, including an admin, can bypass them.
+    match /{weeklyCollection}/{document=**} {
+      allow read, write: if false;
+    }
+
+    // Existing profile reads remain compatible. Protect the role fields used by
+    // both existing campaign authorization and the new weekly email functions.
+    function isValidProfile(data, userId) {
+      return data.keys().hasAll(['userId', 'firstName', 'lastName', 'email'])
+        && data.userId == userId
+        && data.firstName is string && data.firstName.size() <= 200
+        && data.lastName is string && data.lastName.size() <= 200
+        && data.email is string && data.email.size() <= 320;
+    }
+    function hasNoAdminRole(data) {
+      return data.get('role', '') != 'admin' && data.get('admin', false) != true;
+    }
+    match /users/{userId} {
+      allow create: if isAuthenticated() && isValidProfile(request.resource.data, userId)
+        && (isAdmin() || (request.auth.uid == userId && hasNoAdminRole(request.resource.data)));
+      allow update: if isAuthenticated() && isValidProfile(request.resource.data, userId)
+        && (isAdmin() || (request.auth.uid == userId
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'admin', 'userId'])));
+      allow delete: if isAdmin() || (isAuthenticated() && request.auth.uid == userId && hasNoAdminRole(resource.data));
+    }
+
+    // Preserve legacy access outside this feature. Firestore allow rules are ORed,
+    // so excluding weekly collections here is essential; a deny alone is insufficient.
     match /{collectionId}/{document=**} {
-      allow read: if collectionId != 'emailTemplates';
-      allow write: if collectionId != 'emailTemplates' && isAuthenticated();
+      allow read: if collectionId != 'emailTemplates' && !collectionId.matches('weeklyEmail.*');
+      allow write: if collectionId != 'emailTemplates' && collectionId != 'users'
+        && !collectionId.matches('weeklyEmail.*') && isAuthenticated();
     }
   }
 }

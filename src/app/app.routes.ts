@@ -86,6 +86,10 @@ export const routes: Routes = [
       import('./pages/prompt-launch/prompt-launch.component').then(m => m.PromptLaunchComponent)
   },
   {
+    path: 'email-preferences',
+    loadComponent: () => import('./pages/email-preferences/email-preferences.component').then(m => m.EmailPreferencesComponent)
+  },
+  {
     path: 'admin/email-management',
     canActivate: [adminGuard],
     loadComponent: () =>

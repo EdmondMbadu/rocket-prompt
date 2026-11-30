@@ -1,0 +1,771 @@
+<div class="weekly-page">
+  <header class="weekly-header">
+    <div>
+      <a routerLink="/admin" class="back-link">← Back to Admin</a>
+      <p class="eyebrow">EMAIL MANAGEMENT</p>
+      <h1>The Weekly Prompt <span class="admin-badge">Admin only</span></h1>
+      <p class="muted">One useful idea. A reason to try it. An invitation to make it yours.</p>
+    </div>
+    <div class="header-actions">
+      <button type="button" (click)="openLegacy()">Manual campaigns & templates</button
+      ><button
+        type="button"
+        (click)="load()"
+        [disabled]="loading() || busy() || dirty() || settingsDirty()"
+      >
+        {{ loading() ? 'Refreshing…' : 'Refresh' }}
+      </button>
+    </div>
+  </header>
+  <main>
+    <div *ngIf="error()" class="message error" role="alert">
+      <span>{{ error() }}</span
+      ><button type="button" (click)="error.set('')" aria-label="Dismiss error">×</button>
+    </div>
+    <div *ngIf="notice()" class="message success" role="status">
+      <span>{{ notice() }}</span
+      ><button type="button" (click)="notice.set('')" aria-label="Dismiss notice">×</button>
+    </div>
+    <div *ngIf="loading() && !workspace()" class="empty-state" role="status">
+      Loading weekly editions, schedule, and audience…
+    </div>
+    <div *ngIf="!loading() && !workspace()" class="empty-state">
+      <h2>Weekly email setup is not available yet</h2>
+      <p>
+        Deploy the weekly-email Cloud Functions and Firestore rules, then refresh. Your existing
+        manual campaigns and saved templates are still available.
+      </p>
+      <button type="button" (click)="openLegacy()">Open manual campaigns</button>
+    </div>
+    <ng-container *ngIf="workspace() as data">
+      <section class="schedule-strip" aria-label="Saved automation schedule">
+        <div class="schedule-summary">
+          <span class="badge" [class.paused]="!data.settings.enabled">{{
+            data.settings.enabled ? 'Automation on' : 'Automation paused'
+          }}</span>
+          <div>
+            <strong>{{
+              nextEdition()
+                ? formatDate(nextEdition()!.scheduledAt, nextEdition()!.timezone)
+                : 'No upcoming edition'
+            }}</strong
+            ><span class="muted"
+              >Every {{ days[data.settings.dayOfWeek] }} · {{ data.settings.time }} ·
+              {{ data.settings.timezone }}</span
+            >
+          </div>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="text-button" (click)="tab.set('settings')">
+            Edit schedule →</button
+          ><button type="button" [disabled]="busy()" (click)="toggleAutomation()">
+            {{ data.settings.enabled ? 'Pause automation' : 'Enable automation' }}
+          </button>
+        </div>
+      </section>
+      <div *ngIf="!data.settings.enabled" class="paused-explanation">
+        Automation is paused. You can prepare editions and send individual tests. Scheduled emails
+        will only run after you enable automation.
+      </div>
+      <nav class="weekly-tabs" aria-label="Weekly email views">
+        <button
+          type="button"
+          [attr.aria-pressed]="tab() === 'edition'"
+          (click)="tab.set('edition')"
+        >
+          Edition editor <span *ngIf="dirty()">· Unsaved</span></button
+        ><button
+          type="button"
+          [attr.aria-pressed]="tab() === 'planner'"
+          (click)="tab.set('planner')"
+        >
+          Upcoming weeks</button
+        ><button
+          type="button"
+          [attr.aria-pressed]="tab() === 'settings'"
+          (click)="tab.set('settings')"
+        >
+          Schedule & audience <span *ngIf="settingsDirty()">· Unsaved</span></button
+        ><button
+          type="button"
+          [attr.aria-pressed]="tab() === 'history'"
+          (click)="tab.set('history')"
+        >
+          Delivery history
+        </button>
+      </nav>
+      <section *ngIf="tab() === 'edition'">
+        <ng-container *ngIf="selectedEdition() as edition; else noEdition">
+          <div class="edition-heading">
+            <div>
+              <span class="eyebrow">EDITING THIS EDITION</span>
+              <h2>{{ formatDate(edition.scheduledAt, edition.timezone) }}</h2>
+              <p class="muted small">
+                Edition {{ edition.id }} · {{ edition.timezone }} · Version {{ edition.revision }}
+              </p>
+            </div>
+            <span class="badge" [class.paused]="!['ready', 'sent'].includes(edition.status)">{{
+              label(edition.status)
+            }}</span>
+          </div>
+          <div *ngIf="edition.error" class="message error" role="alert">{{ edition.error }}</div>
+          <div *ngIf="!isEditable()" class="message info">
+            Content is locked 15 minutes before sending. Dispatched editions are read-only.
+            <button
+              *ngIf="edition.status === 'locked' && !edition.audienceFrozen"
+              type="button"
+              (click)="saveEdition('reopen')"
+              [disabled]="busy()"
+            >
+              Pause & reopen
+            </button>
+          </div>
+          <div class="editor-layout" [class.full-preview]="fullPreview()">
+            <div class="editor-fields">
+              <section class="panel">
+                <div class="section-heading">
+                  <h3>This week's feature</h3>
+                  <span class="badge neutral">{{
+                    source() === 'manual' ? 'Admin override' : 'Automatic pick'
+                  }}</span>
+                </div>
+                <fieldset [disabled]="!isEditable() || busy()">
+                  <div class="field-row">
+                    <label
+                      >Feature type<select
+                        [ngModel]="featureType()"
+                        (ngModelChange)="changeType($event)"
+                      >
+                        <option value="prompt">Prompt</option>
+                        <option value="collection">Collection</option>
+                      </select></label
+                    ><label
+                      >Selection<select [ngModel]="source()" (ngModelChange)="changeSource($event)">
+                        <option value="auto">Automatic</option>
+                        <option value="manual">Admin override</option>
+                      </select></label
+                    >
+                  </div>
+                  <ng-container *ngIf="source() === 'manual'"
+                    ><label
+                      >Find a public prompt or collection<input
+                        type="search"
+                        placeholder="Search by title, topic, creator, or link"
+                        [ngModel]="featureSearch()"
+                        (ngModelChange)="featureSearch.set($event)" /></label
+                    ><label
+                      >Choose the feature<select
+                        [ngModel]="featureId()"
+                        (ngModelChange)="selectFeature($event)"
+                      >
+                        <option value="">Choose a public feature</option>
+                        <option
+                          *ngIf="selectedFeature() && !features().includes(selectedFeature()!)"
+                          [value]="selectedFeature()!.id"
+                        >
+                          {{ selectedFeature()!.title }} · Current selection
+                        </option>
+                        <option *ngFor="let feature of features()" [value]="feature.id">
+                          {{ feature.title }} · {{ feature.tag }}
+                        </option>
+                      </select></label
+                    >
+                    <p class="muted small">
+                      Pinned to this edition only. Future weeks keep their own choices. Private,
+                      hidden, and organization-only content is excluded.
+                    </p>
+                    <p *ngIf="features().length === 0" class="small">
+                      No matching public features. Try another search or feature type.
+                    </p></ng-container
+                  >
+                </fieldset>
+                <div class="feature-summary" *ngIf="selectedFeature() as feature">
+                  <span class="eyebrow">{{
+                    feature.type === 'prompt' ? 'PROMPT OF THE WEEK' : 'COLLECTION OF THE WEEK'
+                  }}</span>
+                  <h3>{{ feature.title }}</h3>
+                  <p class="muted">
+                    {{ feature.author }} · {{ feature.tag
+                    }}<span *ngIf="feature.type === 'collection'">
+                      · {{ feature.promptIds.length }} public prompts</span
+                    >
+                  </p>
+                  <a [href]="feature.url" target="_blank" rel="noopener noreferrer"
+                    >Open feature ↗</a
+                  >
+                </div>
+                <details *ngIf="selectedFeature() as feature">
+                  <summary>
+                    {{ source() === 'auto' ? 'Why this was selected' : 'Selection details' }}
+                  </summary>
+                  <ul>
+                    <li *ngFor="let reason of feature.reasons">{{ reason }}</li>
+                  </ul>
+                  <p class="muted small">
+                    {{ feature.score }}/100 heuristic score · Quality 40%, engagement 30%, freshness
+                    20%, topic variety 10%. Only qualified items are picked automatically.
+                  </p>
+                </details>
+                <p *ngIf="!selectedFeature()" class="small">
+                  No qualifying feature yet. Choose an admin override or add a complete public
+                  prompt.
+                </p>
+              </section>
+              <section class="panel">
+                <h3>Inbox & introduction</h3>
+                <fieldset [disabled]="!isEditable() || busy()">
+                  <label
+                    >Outcome headline
+                    <input
+                      maxlength="120"
+                      [(ngModel)]="copy.headline"
+                      (ngModelChange)="changed()"
+                      placeholder="What will this help the reader do?"
+                    />
+                  </label>
+                  <label
+                    >Subject <span class="counter">{{ copy.subject.length }}/150</span
+                    ><input
+                      maxlength="150"
+                      [(ngModel)]="copy.subject"
+                      (ngModelChange)="changed()" /></label
+                  ><label
+                    >Preview text <span class="counter">{{ copy.preheader.length }}/180</span
+                    ><input
+                      maxlength="180"
+                      [(ngModel)]="copy.preheader"
+                      (ngModelChange)="changed()" /></label
+                  ><label
+                    >Editor's introduction<textarea
+                      rows="5"
+                      maxlength="1200"
+                      [(ngModel)]="copy.introduction"
+                      (ngModelChange)="changed()"
+                    ></textarea></label
+                  ><label
+                    >Weekly challenge<textarea
+                      rows="3"
+                      maxlength="500"
+                      [(ngModel)]="copy.challenge"
+                      (ngModelChange)="changed()"
+                    ></textarea>
+                  </label>
+                </fieldset>
+                <p class="muted small">
+                  Readers with prompts see “Make your own version.” New creators see “Create your
+                  first prompt.” Both open a prefilled editor after sign-in.
+                </p>
+              </section>
+              <section class="panel">
+                <h3>Save, test & manage</h3>
+                <div class="actions">
+                  <button
+                    class="primary"
+                    type="button"
+                    (click)="saveEdition()"
+                    [disabled]="busy() || !isEditable() || !featureId()"
+                  >
+                    {{
+                      busy() ? 'Working…' : dirty() ? 'Save edition changes' : 'Save edition'
+                    }}</button
+                  ><button
+                    class="text-button"
+                    type="button"
+                    (click)="saveEdition(edition.status === 'skipped' ? 'restore' : 'skip')"
+                    [disabled]="busy() || !isEditable()"
+                  >
+                    {{
+                      edition.status === 'skipped' ? 'Restore this edition' : 'Skip this edition'
+                    }}
+                  </button>
+                </div>
+                <p *ngIf="dirty()" class="unsaved" role="status">
+                  Unsaved changes. The scheduled email still uses the last saved version.
+                </p>
+                <label
+                  >Test recipient email<input
+                    type="email"
+                    [(ngModel)]="testEmail"
+                    placeholder="you@example.com"
+                    autocomplete="email" /></label
+                ><button
+                  type="button"
+                  (click)="sendTest()"
+                  [disabled]="busy() || dirty() || !edition.feature || !testEmail"
+                >
+                  Send saved edition as a test
+                </button>
+                <p class="muted small">
+                  Tests are prefixed [TEST]. They never send to the audience, change subscriptions,
+                  or advance the schedule.
+                </p>
+                <details *ngIf="canReschedule()">
+                  <summary>Reschedule only this edition</summary>
+                  <label
+                    >New date & time<input type="datetime-local" [(ngModel)]="rescheduleAt"
+                  /></label>
+                  <p class="muted small">
+                    This field uses your computer’s timezone. Choose a time at least 15 minutes
+                    ahead. The saved edition date above shows the configured timezone.
+                  </p>
+                  <button
+                    type="button"
+                    (click)="saveEdition('reschedule')"
+                    [disabled]="busy() || !rescheduleAt"
+                  >
+                    Reschedule edition
+                  </button>
+                </details>
+              </section>
+            </div>
+            <aside class="preview-panel" aria-label="Recipient email preview">
+              <div class="preview-heading">
+                <h3>Email preview</h3>
+                <div class="actions">
+                  <button
+                    type="button"
+                    [attr.aria-pressed]="mobilePreview()"
+                    (click)="mobilePreview.set(!mobilePreview())"
+                  >
+                    Mobile</button
+                  ><button type="button" (click)="fullPreview.set(!fullPreview())">
+                    {{ fullPreview() ? 'Back to editor' : 'Expand' }}
+                  </button>
+                </div>
+              </div>
+              <div class="preview-options">
+                <label
+                  >Sample reader<select
+                    [ngModel]="recipientType()"
+                    (ngModelChange)="recipientType.set($event); queuePreview()"
+                  >
+                    <option value="creator">Existing creator · Alex</option>
+                    <option value="new">First-time creator · Alex</option>
+                  </select></label
+                ><button type="button" (click)="textPreview.set(!textPreview())">
+                  {{ textPreview() ? 'HTML email' : 'Plain text' }}
+                </button>
+              </div>
+              <div class="inbox">
+                <span>{{ data.settings.senderName }}</span
+                ><strong>{{ copy.subject || 'Email subject' }}</strong
+                ><span>{{ copy.preheader }}</span>
+              </div>
+              <div class="preview-surface" [class.mobile]="mobilePreview()">
+                <div *ngIf="previewLoading()" class="preview-placeholder" role="status">
+                  Rendering saved template…
+                </div>
+                <div *ngIf="previewError()" class="preview-placeholder" role="status">
+                  {{ previewError() }}
+                </div>
+                <iframe
+                  *ngIf="previewHtml() && !textPreview()"
+                  title="Weekly email HTML preview"
+                  sandbox=""
+                  referrerpolicy="no-referrer"
+                  [srcdoc]="previewHtml()"
+                ></iframe>
+                <pre *ngIf="previewHtml() && textPreview()">{{ previewText() }}</pre>
+              </div>
+              <p class="muted small preview-caption">
+                The server uses this same template for delivery. Links are inactive inside the
+                sandboxed preview.
+              </p>
+            </aside>
+          </div>
+        </ng-container>
+        <ng-template #noEdition
+          ><div class="empty-state">
+            There is no edition to edit yet. Refresh to prepare upcoming weeks.
+          </div></ng-template
+        >
+      </section>
+      <section *ngIf="tab() === 'planner'">
+        <div class="section-intro">
+          <h2>Your upcoming weeks</h2>
+          <p class="muted">
+            Pin a prompt or collection to a dated edition. Automatic picks remain available when you
+            do not choose one.
+          </p>
+        </div>
+        <article *ngFor="let edition of upcoming()" class="week-row">
+          <div class="week-date">
+            <strong>{{ formatDate(edition.scheduledAt, edition.timezone, false) }}</strong
+            ><span class="muted small">{{
+              formatDate(edition.scheduledAt, edition.timezone).split(',').slice(-1).join(',')
+            }}</span>
+          </div>
+          <div class="week-content">
+            <h3>{{ edition.feature?.title || 'Automatic selection pending' }}</h3>
+            <p class="muted small">
+              {{ edition.type === 'prompt' ? 'Prompt' : 'Collection' }} ·
+              {{
+                edition.source === 'manual'
+                  ? 'Admin override · Pinned to this edition'
+                  : 'Automatic pick'
+              }}
+            </p>
+            <p *ngIf="edition.error" class="inline-error">{{ edition.error }}</p>
+          </div>
+          <span class="badge" [class.paused]="edition.status !== 'ready'">{{
+            label(edition.status)
+          }}</span
+          ><button type="button" (click)="editEdition(edition)">Edit edition →</button>
+        </article>
+        <div *ngIf="!upcoming().length" class="empty-state">
+          No upcoming editions. Save the schedule and refresh to prepare the next four weeks.
+        </div>
+        <p class="muted small">
+          Content locks 15 minutes before sending. Skipping one week leaves the following weeks
+          scheduled.
+        </p>
+      </section>
+      <section *ngIf="tab() === 'settings' && settings as form">
+        <div class="section-intro">
+          <h2>A visible, editable weekly mechanism</h2>
+          <p class="muted">
+            These are saved server settings. The browser does not need to stay open for emails to
+            send.
+          </p>
+        </div>
+        <div class="settings-layout">
+          <section class="panel">
+            <h3>Weekly cadence</h3>
+            <fieldset [disabled]="busy()">
+              <div class="field-row">
+                <label
+                  >Day<select
+                    [(ngModel)]="form.dayOfWeek"
+                    (ngModelChange)="settingsDirty.set(true)"
+                  >
+                    <option *ngFor="let day of days; let i = index" [ngValue]="i">{{ day }}</option>
+                  </select></label
+                ><label
+                  >Local send time<input
+                    type="time"
+                    [(ngModel)]="form.time"
+                    (ngModelChange)="settingsDirty.set(true)"
+                /></label>
+              </div>
+              <label
+                >Timezone<select
+                  [(ngModel)]="form.timezone"
+                  (ngModelChange)="settingsDirty.set(true)"
+                >
+                  <option *ngIf="!timezones.includes(form.timezone)" [value]="form.timezone">
+                    {{ form.timezone }}
+                  </option>
+                  <option *ngFor="let timezone of timezones" [value]="timezone">
+                    {{ timezone }}
+                  </option>
+                </select></label
+              >
+              <p class="muted small">
+                Daylight saving follows the selected timezone. Repeated times use the first
+                occurrence; missing times move to the next valid minute.
+              </p>
+              <label
+                >Default feature type<select
+                  [(ngModel)]="form.defaultType"
+                  (ngModelChange)="settingsDirty.set(true)"
+                >
+                  <option value="prompt">Prompt of the week</option>
+                  <option value="collection">Collection of the week</option>
+                </select></label
+              ><label
+                >Sender name<input
+                  maxlength="100"
+                  [(ngModel)]="form.senderName"
+                  (ngModelChange)="settingsDirty.set(true)" /></label
+              ><label
+                >Verified sender email<input
+                  type="email"
+                  maxlength="320"
+                  [(ngModel)]="form.fromEmail"
+                  (ngModelChange)="settingsDirty.set(true)" /></label
+              ><label
+                >Reply-to email<input
+                  type="email"
+                  maxlength="320"
+                  [(ngModel)]="form.replyTo"
+                  (ngModelChange)="settingsDirty.set(true)" /></label
+              ><label
+                >Sender postal address<textarea
+                  rows="3"
+                  maxlength="500"
+                  [(ngModel)]="form.postalAddress"
+                  (ngModelChange)="settingsDirty.set(true)"
+                  placeholder="Your organization's valid mailing address"
+                ></textarea>
+              </label>
+            </fieldset>
+            <div class="actions">
+              <button type="button" class="primary" (click)="saveSettings()" [disabled]="busy()">
+                Save settings</button
+              ><button
+                type="button"
+                (click)="discardSettings()"
+                [disabled]="busy() || !settingsDirty()"
+              >
+                Discard changes
+              </button>
+            </div>
+            <p class="muted small">
+              Schedule changes affect editable pending editions and keep their overrides. Locked or
+              dispatched editions retain their schedule. No retrospective sends are triggered.
+            </p>
+          </section>
+          <div>
+            <section class="panel">
+              <h3>Audience</h3>
+              <div class="audience-count">
+                <strong>{{ data.audience.eligible | number }}</strong
+                ><span>eligible weekly subscribers</span>
+              </div>
+              <p>
+                {{ data.audience.subscribed | number }} subscription records ·
+                {{ data.audience.profileAccounts | number }} accounts with profiles
+              </p>
+              <p class="muted small">
+                Account counts are not subscriber counts. A matching profile does not prove a person
+                is a subscriber.
+              </p>
+              <ul class="check-list">
+                <li>Explicit weekly-email permission recorded</li>
+                <li>Verified email and active account</li>
+                <li>Global marketing opt-outs respected</li>
+                <li>Unsubscribes, bounces, and complaints excluded</li>
+                <li>One copy per email address</li>
+                <li>Eligibility checked again at dispatch</li>
+              </ul>
+              <a routerLink="/email-preferences">Open my weekly email preferences →</a>
+              <p class="muted small">
+                Users can subscribe from their profile’s Email preferences link. Administrators
+                cannot silently opt everyone in.
+              </p>
+            </section>
+            <section class="panel">
+              <h3>Before enabling automation</h3>
+              <ul class="setup-list">
+                <li [class.done]="data.setup.sendgrid">
+                  {{ data.setup.sendgrid ? '✓' : '○' }} SendGrid API key configured
+                </li>
+                <li [class.done]="!!data.settings.postalAddress">
+                  {{ data.settings.postalAddress ? '✓' : '○' }} Sender postal address saved
+                </li>
+                <li [class.done]="!!data.settings.webhookPublicKey">
+                  {{ data.settings.webhookPublicKey ? '✓' : '○' }} Signed webhook key saved
+                </li>
+                <li [class.done]="!!data.setup.lastTestAt">
+                  {{ data.setup.lastTestAt ? '✓' : '○' }} Test accepted by SendGrid
+                  <small *ngIf="data.setup.lastTestAt">{{
+                    formatDate(data.setup.lastTestAt)
+                  }}</small>
+                </li>
+                <li [class.done]="!!data.setup.lastWebhookAt">
+                  {{ data.setup.lastWebhookAt ? '✓' : '○' }} Verified provider event received
+                </li>
+                <li [class.done]="data.audience.eligible > 0">
+                  {{ data.audience.eligible > 0 ? '✓' : '○' }} At least one eligible subscriber
+                </li>
+              </ul>
+              <p class="muted small">
+                Save sender or webhook changes while paused, send a test, then refresh to check the
+                verified event. Activation sends automatically at the saved schedule.
+              </p>
+              <button
+                type="button"
+                (click)="toggleAutomation()"
+                [disabled]="busy() || settingsDirty()"
+              >
+                {{ data.settings.enabled ? 'Pause automation' : 'Enable automation' }}
+              </button>
+            </section>
+          </div>
+        </div>
+        <section class="panel">
+          <h3>Signed SendGrid delivery events</h3>
+          <p class="muted">
+            In SendGrid, configure an Event Webhook with signature verification. Enable processed,
+            delivered, deferred, bounce, dropped, spam report, and unsubscribe events.
+          </p>
+          <label
+            >Webhook URL<input
+              readonly
+              [value]="data.setup.webhookUrl"
+              (click)="$any($event.target).select()" /></label
+          ><label
+            >Public verification key<textarea
+              rows="3"
+              maxlength="2000"
+              [(ngModel)]="form.webhookPublicKey"
+              (ngModelChange)="settingsDirty.set(true)"
+              placeholder="Base64 public key from SendGrid’s Signed Event Webhook settings"
+            ></textarea>
+          </label>
+          <p class="muted small">
+            This is the public verification key, not an API key. Keep API keys in Firebase secrets.
+            Save settings above after changing this value.
+          </p>
+        </section>
+        <section class="panel">
+          <h3>What happens each week</h3>
+          <div class="mechanism">
+            <div>
+              <span class="eyebrow">24 HOURS BEFORE</span>
+              <h3>Prepare</h3>
+              <p>Choose a qualified feature, build the email, and expose the complete preview.</p>
+            </div>
+            <div>
+              <span class="eyebrow">15 MINUTES BEFORE</span>
+              <h3>Lock</h3>
+              <p>Revalidate public access and freeze the edition content.</p>
+            </div>
+            <div>
+              <span class="eyebrow">AT SEND TIME</span>
+              <h3>Dispatch</h3>
+              <p>Check subscribers, queue recipients, and record each provider submission.</p>
+            </div>
+            <div>
+              <span class="eyebrow">AFTER DISPATCH</span>
+              <h3>Measure</h3>
+              <p>Update delivery events and signed-in prompt actions for seven days.</p>
+            </div>
+          </div>
+          <p class="muted small">
+            A scheduler checks every minute. The 60-minute recovery window covers brief
+            interruptions. Pausing stops new submissions; already accepted emails cannot be
+            recalled. Missed windows are recorded and are not sent later.
+          </p>
+        </section>
+      </section>
+      <section *ngIf="tab() === 'history'">
+        <div class="section-intro">
+          <h2>Every edition, accounted for</h2>
+          <p class="muted">
+            Accepted means SendGrid accepted a request. Delivered means the receiving mail server
+            accepted the email.
+          </p>
+        </div>
+        <div *ngIf="!history().length" class="empty-state">
+          <h3>No weekly sends yet</h3>
+          <p>
+            Production editions will appear here after their scheduled time. Test emails never count
+            as production sends.
+          </p>
+        </div>
+        <div class="history-table" *ngIf="history().length">
+          <table>
+            <thead>
+              <tr>
+                <th>Edition & feature</th>
+                <th>Status</th>
+                <th>Accepted</th>
+                <th>Delivered</th>
+                <th>Needs review</th>
+                <th>Reader actions</th>
+                <th>Details</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr *ngFor="let edition of history()">
+                <td>
+                  <strong>{{ formatDate(edition.scheduledAt, edition.timezone) }}</strong
+                  ><span>{{ edition.feature?.title || 'No feature selected' }}</span
+                  ><small
+                    >{{ edition.source === 'manual' ? 'Admin override' : 'Automatic' }} ·
+                    {{ edition.type }}</small
+                  >
+                </td>
+                <td>
+                  <span class="badge" [class.paused]="edition.status !== 'sent'">{{
+                    label(edition.status)
+                  }}</span
+                  ><small *ngIf="edition.error" class="inline-error">{{ edition.error }}</small>
+                </td>
+                <td>{{ count(edition, 'accepted') }}</td>
+                <td>
+                  {{ count(edition, 'delivered')
+                  }}<small *ngIf="count(edition, 'bounced')"
+                    >{{ count(edition, 'bounced') }} bounced / dropped</small
+                  >
+                </td>
+                <td>
+                  {{ count(edition, 'failed') }} rejected<br />{{
+                    count(edition, 'unknown')
+                  }}
+                  uncertain<small
+                    >{{ count(edition, 'excluded') }} excluded ·
+                    {{ count(edition, 'pending') }} pending</small
+                  >
+                </td>
+                <td>
+                  {{ actionCount(edition, 'launch') }} launches<br />{{
+                    actionCount(edition, 'copy')
+                  }}
+                  copies<br />{{ actionCount(edition, 'created') }} creations
+                </td>
+                <td>
+                  <button type="button" (click)="inspectRecipients(edition)" [disabled]="busy()">
+                    Recipients</button
+                  ><button
+                    *ngIf="edition.status === 'needs-attention'"
+                    type="button"
+                    (click)="retryEdition(edition)"
+                    [disabled]="busy()"
+                  >
+                    Retry eligible failures
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="muted small">
+          Reader actions count distinct signed-in reader / prompt / action combinations within seven
+          days. Anonymous activity and email opens are not counted. Unknown submissions are never
+          resent automatically.
+        </p>
+        <section class="panel" *ngIf="recipientsEdition()">
+          <div class="section-heading">
+            <h3>Recipient delivery details · {{ recipientsEdition() }}</h3>
+            <button type="button" (click)="recipientsEdition.set('')">Close</button>
+          </div>
+          <div class="history-table">
+            <table>
+              <thead>
+                <tr>
+                  <th>Recipient</th>
+                  <th>Submission</th>
+                  <th>Delivery</th>
+                  <th>Attempts</th>
+                  <th>Explanation</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr *ngFor="let recipient of recipients()">
+                  <td>{{ recipient.email }}</td>
+                  <td>{{ recipient.status }}</td>
+                  <td>
+                    {{
+                      recipient.delivered
+                        ? 'Delivered'
+                        : recipient.bounced
+                          ? 'Bounced / dropped'
+                          : 'Awaiting event'
+                    }}
+                  </td>
+                  <td>{{ recipient.attempts }}</td>
+                  <td>{{ recipient.error || '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p *ngIf="!recipients().length" class="muted">
+            No recipients were queued for this edition.
+          </p>
+        </section>
+      </section>
+    </ng-container>
+  </main>
+</div>

@@ -1,4 +1,6 @@
 import { CommonModule } from '@angular/common';
+import { DomSanitizer } from '@angular/platform-browser';
+import { AdminWeeklyEmailComponent } from '../admin-weekly-email/admin-weekly-email.component';
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
@@ -21,10 +23,13 @@ import { CollectionService } from '../../services/collection.service';
 @Component({
   selector: 'app-admin-email-management',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, AdminWeeklyEmailComponent],
   templateUrl: './admin-email-management.component.html'
 })
 export class AdminEmailManagementComponent {
+  readonly workspace = signal<'weekly' | 'manual'>('weekly');
+  private readonly sanitizer = inject(DomSanitizer);
+  readonly trustedPreviewHtml = computed(() => this.sanitizer.bypassSecurityTrustHtml(this.sanitizePreviewHtml(this.renderedPreviewHtml())));
   private readonly emailService = inject(AdminEmailService);
   private readonly collectionService = inject(CollectionService);
   private readonly destroyRef = inject(DestroyRef);

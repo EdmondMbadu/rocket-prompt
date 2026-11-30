@@ -8,6 +8,13 @@
     ],
     "headers": [
       {
+        "source": "/email-preferences",
+        "headers": [
+          { "key": "Referrer-Policy", "value": "no-referrer" },
+          { "key": "Cache-Control", "value": "no-store" }
+        ]
+      },
+      {
         "source": "**/*.@(js)",
         "headers": [
           {
@@ -44,6 +51,10 @@
       }
     ],
     "rewrites": [
+      {
+        "source": "/api/weekly-email/unsubscribe",
+        "function": { "functionId": "unsubscribeWeeklyEmail", "region": "us-central1" }
+      },
       {
         "source": "**",
         "destination": "/index.html"

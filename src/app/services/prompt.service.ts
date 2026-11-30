@@ -2,6 +2,7 @@ import { Injectable } from '@angular/core';
 import { FirebaseApp, getApp, getApps, initializeApp } from 'firebase/app';
 import type { Firestore, QueryDocumentSnapshot } from 'firebase/firestore';
 import { Observable } from 'rxjs';
+import { getFunctions, httpsCallable } from 'firebase/functions';
 import { environment } from '../../../environments/environments';
 import type { CreatePromptInput, Prompt, UpdatePromptInput } from '../models/prompt.model';
 
@@ -585,6 +586,7 @@ export class PromptService {
 
     const docRef = await firestoreModule.addDoc(firestoreModule.collection(firestore, 'prompts'), payload);
 
+    this.recordWeeklyAction(docRef.id, 'created');
     return docRef.id;
   }
 
@@ -1105,6 +1107,7 @@ export class PromptService {
       };
     });
 
+    this.recordWeeklyAction(promptId, launchType === 'copied' ? 'copy' : 'launch');
     return result as {
       launchGpt: number;
       launchGemini: number;
@@ -1573,6 +1576,14 @@ export class PromptService {
     }
 
     await batch.commit();
+  }
+
+  private recordWeeklyAction(promptId: string, action: 'launch' | 'copy' | 'created'): void {
+    if (typeof window === 'undefined') return;
+    const editionId = new URLSearchParams(window.location.search).get('edition');
+    if (!editionId || !/^[a-zA-Z0-9_-]{1,128}$/.test(editionId)) return;
+    // Attribution must never block the original prompt operation.
+    void httpsCallable(getFunctions(this.app, 'us-central1'), 'recordWeeklyEmailAction')({ editionId, promptId, action }).catch(() => {});
   }
 
   private ensureApp(): FirebaseApp {

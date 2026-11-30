@@ -171,6 +171,7 @@ export class HomeComponent {
   readonly recentlyCopiedUrl = signal<Set<string>>(new Set());
   // Fork-related state
   readonly forkingPromptId = signal<string | null>(null);
+  private weeklyForkSource: Prompt | null = null;
   readonly checkoutNotice = signal<{ type: 'success' | 'error'; plan?: 'plus' | 'team' } | null>(null);
   readonly createPromptMode = signal<'single' | 'bulk'>('single');
   readonly showBulkUploadTab = computed(() => !this.isEditingPrompt() && !this.forkingPromptId());
@@ -215,6 +216,7 @@ export class HomeComponent {
   constructor() {
     this.restoreDefaultChatbotPreference();
     this.observeCheckoutStatus();
+    this.observeWeeklyCreationLink();
     this.observePrompts();
     this.observeHomeContent();
     this.subscribeToDefaultChatbotPreference();
@@ -958,6 +960,7 @@ export class HomeComponent {
     this.editingPromptId.set(null);
     this.originalImageUrlWhenEditing.set(null);
     this.forkingPromptId.set(null);
+    this.weeklyForkSource = null;
     this.createPromptMode.set('single');
     this.resetBulkUploadState();
     this.promptFormError.set(null);
@@ -1270,7 +1273,7 @@ export class HomeComponent {
         await this.promptService.updatePrompt(this.editingPromptId()!, updateInput, currentUser.uid);
       } else if (this.forkingPromptId()) {
         // Forking a prompt
-        const originalPrompt = this.prompts().find(p => p.id === this.forkingPromptId());
+        const originalPrompt = this.prompts().find(p => p.id === this.forkingPromptId()) || (this.weeklyForkSource?.id === this.forkingPromptId() ? this.weeklyForkSource : null);
         if (originalPrompt) {
           // Create prompt first
           const createInput: CreatePromptInput = {
@@ -2058,11 +2061,34 @@ export class HomeComponent {
       return 'Original prompt';
     }
     const prompt = this.prompts().find(p => p.id === forkingId);
-    return prompt?.title || 'Original prompt';
+    return prompt?.title || (this.weeklyForkSource?.id === forkingId ? this.weeklyForkSource.title : '') || 'Original prompt';
   }
 
   dismissCheckoutNotice() {
     this.checkoutNotice.set(null);
+  }
+
+  private observeWeeklyCreationLink(): void {
+    let handled = '';
+    this.route.queryParamMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(params => {
+      const id = params.get('remix');
+      if (id && /^[a-zA-Z0-9_-]{1,128}$/.test(id) && handled !== id) {
+        handled = id;
+        void this.promptService.getPromptById(id).then(prompt => {
+          if (this.destroyRef.destroyed || this.route.snapshot.queryParamMap.get('remix') !== id) return;
+          if (!prompt || prompt.isPrivate || prompt.isInvisible || prompt.organizationId) {
+            this.promptFormError.set('This featured prompt is no longer publicly available.');
+            return;
+          }
+          this.weeklyForkSource = prompt;
+          this.openForkPromptModal({ ...prompt, preview: prompt.content.slice(0, 160), tagLabel: prompt.tag });
+          void this.router.navigate([], { relativeTo: this.route, queryParams: { remix: null }, queryParamsHandling: 'merge', replaceUrl: true });
+        }).catch(() => this.promptFormError.set('Could not load the featured prompt. Please try again.'));
+      } else if (!id && params.get('create') === '1' && handled !== 'create') {
+        handled = 'create'; this.openCreatePromptModal();
+        void this.router.navigate([], { relativeTo: this.route, queryParams: { create: null }, queryParamsHandling: 'merge', replaceUrl: true });
+      }
+    });
   }
 
   private observeCheckoutStatus() {

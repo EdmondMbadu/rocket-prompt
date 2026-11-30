@@ -1830,3 +1830,24 @@ export const sendBulkEmailCampaign = functions
       );
     }
   });
+
+// Weekly editions are isolated from the existing manual campaign/template APIs.
+import { createWeeklyEmailFunctions } from "./weekly-email";
+const weeklyEmail = createWeeklyEmailFunctions({
+  assertAdmin: assertBulkEmailAdmin,
+  loadAudience: loadBulkEmailAudienceData,
+});
+export const getWeeklyEmailWorkspace = weeklyEmail.getWeeklyEmailWorkspace;
+export const saveWeeklyEmailSettings = weeklyEmail.saveWeeklyEmailSettings;
+export const saveWeeklyEmailEdition = weeklyEmail.saveWeeklyEmailEdition;
+export const previewWeeklyEmail = weeklyEmail.previewWeeklyEmail;
+export const testWeeklyEmail = weeklyEmail.testWeeklyEmail;
+export const getWeeklyEmailRecipients = weeklyEmail.getWeeklyEmailRecipients;
+export const getWeeklyEmailPreference = weeklyEmail.getWeeklyEmailPreference;
+export const setWeeklyEmailPreference = weeklyEmail.setWeeklyEmailPreference;
+export const unsubscribeWeeklyEmail = weeklyEmail.unsubscribeWeeklyEmail;
+export const weeklyEmailScheduler = weeklyEmail.weeklyEmailScheduler;
+export const deliverWeeklyEmail = weeklyEmail.deliverWeeklyEmail;
+export const weeklyEmailEvents = weeklyEmail.weeklyEmailEvents;
+export const snapshotWeeklyEmailEngagement = weeklyEmail.snapshotWeeklyEmailEngagement;
+export const recordWeeklyEmailAction = weeklyEmail.recordWeeklyEmailAction;
