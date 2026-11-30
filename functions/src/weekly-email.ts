@@ -15,6 +15,8 @@ import {
   EditionCopy,
   WeeklyFeature,
   WeeklySettings,
+  WeeklyAudienceMode,
+  weeklyPreferenceAllows,
   adjustedEngagement,
   canEditEdition,
   chooseFeature,
@@ -408,26 +410,44 @@ async function unsubscribe(token: string): Promise<boolean> {
       { weeklyUnsubscribed: true, updatedAt: nowStamp() },
       { merge: true },
     );
-    if (subscription.get("emailHash") === d.emailHash)
-      tx.set(subscriptionRef, { subscribed: false, unsubscribedAt: nowStamp() }, { merge: true });
+    if (!subscription.exists || subscription.get("emailHash") === d.emailHash)
+      tx.set(
+        subscriptionRef,
+        { emailHash: d.emailHash, subscribed: false, unsubscribedAt: nowStamp() },
+        { merge: true },
+      );
     return true;
   });
 }
-async function activeSubscriber(user: DirectoryUser): Promise<boolean> {
-  if (!user.eligible || !user.isRealUser || !user.emailVerified) return false;
+async function recipientEligibility(
+  user: DirectoryUser,
+): Promise<Record<WeeklyAudienceMode, boolean>> {
+  const none = { "all-users": false, subscribers: false };
+  if (!user.eligible || !user.isRealUser || !user.emailVerified) return none;
+  const key = emailHash(user.email);
   const [subscription, suppression] = await Promise.all([
     db().collection("weeklyEmailSubscribers").doc(user.id).get(),
-    db().collection("weeklyEmailSuppressions").doc(emailHash(user.email)).get(),
+    db().collection("weeklyEmailSuppressions").doc(key).get(),
   ]);
-  const p = subscription.data(),
-    blocked = suppression.data();
-  return (
-    p?.subscribed === true &&
-    p.emailHash === emailHash(user.email) &&
-    !blocked?.weeklyUnsubscribed &&
-    !blocked?.bounce &&
-    !blocked?.complaint
+  return {
+    "all-users": weeklyPreferenceAllows("all-users", key, subscription.data(), suppression.data()),
+    subscribers: weeklyPreferenceAllows(
+      "subscribers",
+      key,
+      subscription.data(),
+      suppression.data(),
+    ),
+  };
+}
+async function weeklyAudience(directory: DirectoryUser[], mode: WeeklyAudienceMode) {
+  const checked = await Promise.all(
+    directory.map(async (user) => ({ user, allowed: await recipientEligibility(user) })),
   );
+  return {
+    eligible: checked.filter((item) => item.allowed[mode]).map((item) => item.user),
+    allUsersEligible: checked.filter((item) => item.allowed["all-users"]).length,
+    subscriberEligible: checked.filter((item) => item.allowed.subscribers).length,
+  };
 }
 function sendMessage(
   apiKey: string,
@@ -578,11 +598,7 @@ export function createWeeklyEmailFunctions(deps: Dependencies) {
       db().collection("weeklyEmailSubscribers").where("subscribed", "==", true).get(),
       configRef().get(),
     ]);
-    const optedIn = new Set(subscribers.docs.map((d) => d.id));
-    const potential = audience.directory.filter((u) => optedIn.has(u.id));
-    const eligible = (
-      await Promise.all(potential.map(async (u) => ((await activeSubscriber(u)) ? u : null)))
-    ).filter(Boolean).length;
+    const recipients = await weeklyAudience(audience.directory, s.audienceMode);
     return {
       settings: s,
       editions: editions.docs.map(editionFrom).sort((a, b) => a.scheduledAt - b.scheduledAt),
@@ -592,7 +608,9 @@ export function createWeeklyEmailFunctions(deps: Dependencies) {
         prompts: f.prompts.map((p) => ({ ...p, content: p.content.slice(0, 600) })),
       })),
       audience: {
-        eligible,
+        eligible: recipients.eligible.length,
+        allUsersEligible: recipients.allUsersEligible,
+        subscriberEligible: recipients.subscriberEligible,
         subscribed: subscribers.size,
         profileAccounts: audience.directory.filter((u) => u.isRealUser).length,
       },
@@ -606,13 +624,20 @@ export function createWeeklyEmailFunctions(deps: Dependencies) {
           sendgrid: !!process.env.SENDGRID_API_KEY,
           lastTestAt: dateMillis(config.get("lastTestAt")),
           lastWebhookAt: dateMillis(config.get("lastWebhookAt")),
-          eligible,
+          eligible: recipients.eligible.length,
         }),
       },
     };
   });
   const persistWeeklyEmailSettings = async (data: Record<string, unknown>, uid: string) => {
-    const next = validateSettings(data.settings);
+    const saved = await settings();
+    const input = data.settings as Partial<WeeklySettings> | undefined;
+    const next = validateSettings({
+      ...input,
+      audienceMode: input?.audienceMode ?? saved.audienceMode,
+    });
+    if (saved.enabled && saved.audienceMode !== next.audienceMode)
+      fail("Pause automation before changing the weekly audience.");
     if (next.webhookPublicKey) {
       try {
         createPublicKey({
@@ -647,20 +672,12 @@ export function createWeeklyEmailFunctions(deps: Dependencies) {
         fail(
           "Save sender or webhook changes while paused, then send a new test and verify delivery before enabling.",
         );
-      const [audience, subscribers] = await Promise.all([
-        deps.loadAudience(),
-        db().collection("weeklyEmailSubscribers").where("subscribed", "==", true).get(),
-      ]);
-      const subscriberIds = new Set(subscribers.docs.map((d) => d.id));
-      let eligible = false;
-      for (const user of audience.directory.filter((u) => subscriberIds.has(u.id)))
-        if (await activeSubscriber(user)) {
-          eligible = true;
-          break;
-        }
-      if (!eligible)
+      const audience = await deps.loadAudience();
+      if (!(await weeklyAudience(audience.directory, next.audienceMode)).eligible.length)
         fail(
-          "There are no eligible weekly subscribers yet. Readers can opt in from Email preferences in their profile.",
+          next.audienceMode === "all-users"
+            ? "There are no eligible recipients. Check verified accounts, profiles, and email opt-outs."
+            : "Subscribers only has no eligible recipients. Choose All eligible users in Audience, or have a verified user subscribe from Email preferences.",
         );
     }
     await db().runTransaction(async (tx) => {
@@ -1119,10 +1136,12 @@ export function createWeeklyEmailFunctions(deps: Dependencies) {
           db().collection("weeklyEmailSubscribers").doc(doc.get("userId")).get(),
         ]);
         return {
-          subscribed:
-            sub.get("subscribed") === true &&
-            sub.get("emailHash") === doc.get("emailHash") &&
-            !suppressed.get("weeklyUnsubscribed"),
+          subscribed: weeklyPreferenceAllows(
+            (await settings()).audienceMode,
+            doc.get("emailHash"),
+            sub.data(),
+            suppressed.data(),
+          ),
           tokenOnly: true,
         };
       }
@@ -1137,12 +1156,12 @@ export function createWeeklyEmailFunctions(deps: Dependencies) {
         .doc(emailHash(auth.email || ""))
         .get();
       return {
-        subscribed:
-          sub.get("subscribed") === true &&
-          sub.get("emailHash") === emailHash(auth.email || "") &&
-          !suppression.get("weeklyUnsubscribed") &&
-          !suppression.get("bounce") &&
-          !suppression.get("complaint"),
+        subscribed: weeklyPreferenceAllows(
+          (await settings()).audienceMode,
+          emailHash(auth.email || ""),
+          sub.data(),
+          suppression.data(),
+        ),
         tokenOnly: false,
         email: auth.email || "",
         verified: auth.emailVerified,
@@ -1330,15 +1349,9 @@ export function createWeeklyEmailFunctions(deps: Dependencies) {
       const frozenFeature = ed.feature;
       const frozenCopy = ed.copy;
       const frozenSettings = ed.renderSettings || s;
-      // Use the same directory safeguards as manual campaigns, plus explicit subscription permission.
-      const [audience, subscribers] = await Promise.all([
-        deps.loadAudience(),
-        db().collection("weeklyEmailSubscribers").where("subscribed", "==", true).get(),
-      ]);
-      const subscriberIds = new Set(subscribers.docs.map((d) => d.id));
-      const eligible: DirectoryUser[] = [];
-      for (const user of audience.directory.filter((u) => subscriberIds.has(u.id)))
-        if (await activeSubscriber(user)) eligible.push(user);
+      // Use the saved audience policy and the same account/opt-out safeguards as manual campaigns.
+      const audience = await deps.loadAudience();
+      const { eligible } = await weeklyAudience(audience.directory, s.audienceMode);
       if (!ed.audienceFrozen) {
         // A persisted lock makes audience snapshot creation resumable after crashes.
         await db().runTransaction(async (tx) => {
@@ -1361,12 +1374,12 @@ export function createWeeklyEmailFunctions(deps: Dependencies) {
               });
           });
         }
-        await ref.update({ audienceFrozen: true });
+        await ref.update({ audienceFrozen: true, audienceMode: s.audienceMode });
         ed = editionFrom(await ref.get());
         if (!eligible.length) {
           await ref.update({
             status: "held",
-            error: "No eligible weekly subscribers at dispatch time.",
+            error: "No eligible weekly recipients at dispatch time.",
           });
           return;
         }
@@ -1394,7 +1407,7 @@ export function createWeeklyEmailFunctions(deps: Dependencies) {
         const current = await settings();
         if (!current.enabled || Date.now() > ed.scheduledAt + RECOVERY_WINDOW) break;
         const user = eligible.find((u) => u.id === job.userId && emailHash(u.email) === doc.id);
-        if (!user || !(await activeSubscriber(user))) {
+        if (!user || !(await recipientEligibility(user))[current.audienceMode]) {
           await doc.ref.update({ status: "excluded", error: "Recipient is no longer eligible." });
           continue;
         }

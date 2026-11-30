@@ -1,7 +1,9 @@
 /** Pure scheduling, selection and rendering logic. Shared by preview and delivery. */
 export type FeatureType = "prompt" | "collection";
+export type WeeklyAudienceMode = "subscribers" | "all-users";
 export interface WeeklySettings {
   enabled: boolean;
+  audienceMode: WeeklyAudienceMode;
   dayOfWeek: number;
   time: string;
   timezone: string;
@@ -39,6 +41,7 @@ export interface EditionCopy {
 }
 export const DEFAULT_SETTINGS: WeeklySettings = {
   enabled: false,
+  audienceMode: "subscribers",
   dayOfWeek: 5,
   time: "13:00",
   timezone: "America/Los_Angeles",
@@ -137,9 +140,12 @@ export function weeklySetupChecks(
       : [
           {
             id: "audience",
-            label: "Have at least one eligible subscriber",
+            label: "Have at least one eligible recipient",
             complete: evidence.eligible > 0,
-            help: "Account creation does not subscribe someone. A verified user must opt in from Email preferences in their profile.",
+            help:
+              settings.audienceMode === "all-users"
+                ? "All eligible users includes active, verified accounts with profiles. Unsubscribes, marketing opt-outs, bounces, and complaints are excluded. No separate weekly subscription is required."
+                : "Subscribers only requires a separate weekly opt-in. Choose All eligible users in Audience to include existing accounts without that extra step.",
             section: "audience" as const,
           },
         ]),
@@ -252,6 +258,8 @@ export function validateSettings(input: unknown): WeeklySettings {
   }
   if (!["prompt", "collection"].includes(d.defaultType))
     throw new Error("Choose a prompt or collection as the default.");
+  if (d.audienceMode !== undefined && !["subscribers", "all-users"].includes(d.audienceMode))
+    throw new Error("Choose all eligible users or weekly subscribers only.");
   for (const [key, max] of [
     ["senderName", 100],
     ["fromEmail", 320],
@@ -272,6 +280,7 @@ export function validateSettings(input: unknown): WeeklySettings {
   if (!d.senderName.trim()) throw new Error("Enter a sender name.");
   return {
     enabled: d.enabled,
+    audienceMode: d.audienceMode || "subscribers",
     dayOfWeek: d.dayOfWeek,
     time: d.time,
     timezone: d.timezone,
@@ -283,6 +292,18 @@ export function validateSettings(input: unknown): WeeklySettings {
     webhookPublicKey: d.webhookPublicKey.trim(),
     revision: Number.isInteger(d.revision) ? d.revision : -1,
   };
+}
+/** Missing preferences follow the selected audience; explicit opt-outs always win. */
+export function weeklyPreferenceAllows(
+  mode: WeeklyAudienceMode,
+  emailHash: string,
+  preference: { emailHash?: string; subscribed?: boolean } | undefined,
+  suppression: { weeklyUnsubscribed?: boolean; bounce?: boolean; complaint?: boolean } | undefined,
+): boolean {
+  if (suppression?.weeklyUnsubscribed || suppression?.bounce || suppression?.complaint)
+    return false;
+  if (preference?.emailHash === emailHash) return preference.subscribed === true;
+  return mode === "all-users";
 }
 export function isPublicFeature(data: Record<string, unknown>): boolean {
   // Organization resources are excluded even when their isPrivate flag is absent.
@@ -454,7 +475,7 @@ export function renderWeeklyEmail(input: {
     day: "numeric",
     year: "numeric",
   }).format(new Date(input.scheduledAt));
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${e(c.subject)}</title></head><body style="margin:0;padding:0;background:#f2f4f7;color:#172033;font-family:Arial,Helvetica,sans-serif"><div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent">${e(c.preheader)}</div><table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#f2f4f7"><tr><td align="center" style="padding:24px 12px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border:1px solid #e0e4eb;border-radius:10px"><tr><td style="padding:18px 28px;font-size:23px;font-weight:bold">${brand}</td></tr><tr><td style="padding:13px 28px;border-top:1px solid #e0e4eb;border-bottom:1px solid #e0e4eb;font-size:11px;letter-spacing:1px;color:#596374">THE WEEKLY PROMPT &nbsp; &middot; &nbsp; ${e(date)}${input.test ? " · TEST EMAIL" : ""}</td></tr><tr><td style="padding:30px 28px"><p style="margin:0 0 12px;color:#a32730;font-size:11px;font-weight:bold;letter-spacing:1px">${f.type === "prompt" ? "ONE PROMPT. A NEW POSSIBILITY." : "ONE COLLECTION. YOUR NEXT WORKFLOW."}</p><h1 style="margin:0 0 24px;font-family:Georgia,serif;font-size:34px;line-height:1.2;font-weight:normal">${e(c.headline || f.title)}</h1><p style="margin:0 0 16px;font-size:16px;line-height:1.7">Hello ${e(input.firstName || "there")},</p><p style="margin:0 0 26px;font-size:16px;line-height:1.8;color:#465166">${newline(c.introduction)}</p>${featureImage}${f.type === "prompt" ? promptBlock : collectionBlock}<div style="height:24px;line-height:24px">&nbsp;</div>${button(f.type === "prompt" ? "Try this prompt" : "Explore the collection", featureUrl)}<p style="margin:12px 0 28px;font-size:12px;line-height:1.6;color:#596374">Open on RocketPrompt. Choose your AI or copy a prompt.</p><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding-top:25px;border-top:1px solid #e0e4eb"><p style="margin:0 0 9px;color:#a32730;font-size:11px;font-weight:bold;letter-spacing:1px">YOUR TURN</p><h2 style="margin:0 0 12px;font-family:Georgia,serif;font-size:25px;font-weight:normal">${input.hasPrompts ? "Make one small change." : "Your first prompt starts here."}</h2><p style="margin:0 0 15px;font-size:16px;line-height:1.7">${newline(c.challenge)}</p><a href="${e(createUrl)}" style="color:#a32730;font-size:15px;font-weight:bold">${input.hasPrompts ? "Make your own version" : "Create your first prompt"} &rarr;</a><p style="margin:12px 0 25px;font-size:12px;line-height:1.7;color:#596374">Publish it publicly if you'd like it considered for a future feature.</p></td></tr></table><p style="margin:0;font-size:13px;line-height:1.8;color:#596374">See what one good prompt can do.<br><strong>The RocketPrompt team</strong></p></td></tr><tr><td style="padding:22px 28px;border-top:1px solid #e0e4eb;text-align:center;color:#596374;font-size:12px;line-height:1.9">${input.test ? "This is a test email. Subscription preferences are unchanged." : "You're subscribed to The Weekly Prompt."}<br><a href="${e(input.unsubscribeUrl)}" style="color:#596374">Email preferences${input.test ? "" : " / Unsubscribe"}</a><br>${s.postalAddress ? newline(s.postalAddress) : "Sender postal address must be configured before activation."}</td></tr></table></td></tr></table></body></html>`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${e(c.subject)}</title></head><body style="margin:0;padding:0;background:#f2f4f7;color:#172033;font-family:Arial,Helvetica,sans-serif"><div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent">${e(c.preheader)}</div><table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#f2f4f7"><tr><td align="center" style="padding:24px 12px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border:1px solid #e0e4eb;border-radius:10px"><tr><td style="padding:18px 28px;font-size:23px;font-weight:bold">${brand}</td></tr><tr><td style="padding:13px 28px;border-top:1px solid #e0e4eb;border-bottom:1px solid #e0e4eb;font-size:11px;letter-spacing:1px;color:#596374">THE WEEKLY PROMPT &nbsp; &middot; &nbsp; ${e(date)}${input.test ? " · TEST EMAIL" : ""}</td></tr><tr><td style="padding:30px 28px"><p style="margin:0 0 12px;color:#a32730;font-size:11px;font-weight:bold;letter-spacing:1px">${f.type === "prompt" ? "ONE PROMPT. A NEW POSSIBILITY." : "ONE COLLECTION. YOUR NEXT WORKFLOW."}</p><h1 style="margin:0 0 24px;font-family:Georgia,serif;font-size:34px;line-height:1.2;font-weight:normal">${e(c.headline || f.title)}</h1><p style="margin:0 0 16px;font-size:16px;line-height:1.7">Hello ${e(input.firstName || "there")},</p><p style="margin:0 0 26px;font-size:16px;line-height:1.8;color:#465166">${newline(c.introduction)}</p>${featureImage}${f.type === "prompt" ? promptBlock : collectionBlock}<div style="height:24px;line-height:24px">&nbsp;</div>${button(f.type === "prompt" ? "Try this prompt" : "Explore the collection", featureUrl)}<p style="margin:12px 0 28px;font-size:12px;line-height:1.6;color:#596374">Open on RocketPrompt. Choose your AI or copy a prompt.</p><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding-top:25px;border-top:1px solid #e0e4eb"><p style="margin:0 0 9px;color:#a32730;font-size:11px;font-weight:bold;letter-spacing:1px">YOUR TURN</p><h2 style="margin:0 0 12px;font-family:Georgia,serif;font-size:25px;font-weight:normal">${input.hasPrompts ? "Make one small change." : "Your first prompt starts here."}</h2><p style="margin:0 0 15px;font-size:16px;line-height:1.7">${newline(c.challenge)}</p><a href="${e(createUrl)}" style="color:#a32730;font-size:15px;font-weight:bold">${input.hasPrompts ? "Make your own version" : "Create your first prompt"} &rarr;</a><p style="margin:12px 0 25px;font-size:12px;line-height:1.7;color:#596374">Publish it publicly if you'd like it considered for a future feature.</p></td></tr></table><p style="margin:0;font-size:13px;line-height:1.8;color:#596374">See what one good prompt can do.<br><strong>The RocketPrompt team</strong></p></td></tr><tr><td style="padding:22px 28px;border-top:1px solid #e0e4eb;text-align:center;color:#596374;font-size:12px;line-height:1.9">${input.test ? "This is a test email. Subscription preferences are unchanged." : "You're receiving RocketPrompt's weekly email."}<br><a href="${e(input.unsubscribeUrl)}" style="color:#596374">Email preferences${input.test ? "" : " / Unsubscribe"}</a><br>${s.postalAddress ? newline(s.postalAddress) : "Sender postal address must be configured before activation."}</td></tr></table></td></tr></table></body></html>`;
   const text = `${input.test ? "[TEST] " : ""}THE WEEKLY PROMPT · ${date}\n\nHello ${input.firstName || "there"},\n\n${c.introduction}\n\n${f.title}\n${f.author}\n\n${
     f.type === "prompt"
       ? excerpt(f.content, 1800) +

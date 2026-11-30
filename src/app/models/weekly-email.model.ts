@@ -1,5 +1,6 @@
 export interface WeeklyEmailSettings {
   enabled: boolean;
+  audienceMode: 'subscribers' | 'all-users';
   dayOfWeek: number;
   time: string;
   timezone: string;
@@ -61,7 +62,13 @@ export interface WeeklyEmailWorkspace {
   settings: WeeklyEmailSettings;
   editions: WeeklyEmailEdition[];
   features: WeeklyEmailFeature[];
-  audience: { eligible: number; subscribed: number; profileAccounts: number };
+  audience: {
+    eligible: number;
+    subscribed: number;
+    profileAccounts: number;
+    allUsersEligible?: number;
+    subscriberEligible?: number;
+  };
   setup: {
     sendgrid: boolean;
     lastTestAt: number;

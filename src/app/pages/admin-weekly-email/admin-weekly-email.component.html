@@ -440,6 +440,69 @@
             to send.
           </p>
         </div>
+        <section class="panel" aria-labelledby="audience-title">
+          <div class="section-heading">
+            <h3 id="audience-title">Audience</h3>
+            <span class="badge neutral"
+              >Saved:
+              {{
+                data.settings.audienceMode === 'all-users'
+                  ? 'All eligible users'
+                  : 'Weekly subscribers only'
+              }}</span
+            >
+          </div>
+          <label
+            >Who receives the weekly email?
+            <select
+              [(ngModel)]="form.audienceMode"
+              (ngModelChange)="settingsDirty.set(true)"
+              [disabled]="busy() || data.settings.enabled"
+            >
+              <option value="all-users">All eligible users — existing and future accounts</option>
+              <option value="subscribers">
+                Weekly subscribers only — separate opt-in required
+              </option>
+            </select>
+          </label>
+          <div class="audience-count">
+            <strong>{{ audiencePreviewCount() | number }}</strong
+            ><span>eligible recipients for the selected audience</span>
+          </div>
+          <p *ngIf="form.audienceMode === 'all-users'" class="muted small">
+            Includes existing and future active users with verified emails and profiles. They do not
+            need to subscribe through a separate weekly-email form. Unsubscribes and existing email
+            opt-outs are always respected.
+          </p>
+          <p *ngIf="form.audienceMode !== 'all-users'" class="muted small">
+            Includes only people who explicitly subscribe through Email preferences. Existing
+            accounts are excluded until they subscribe. Choose All eligible users to send to your
+            existing user base.
+          </p>
+          <p class="muted small">
+            {{ data.audience.allUsersEligible ?? 0 | number }} eligible users ·
+            {{ data.audience.subscriberEligible ?? data.audience.eligible | number }} eligible
+            weekly subscribers · {{ data.audience.profileAccounts | number }} accounts with profiles
+          </p>
+          <ul class="check-list">
+            <li>Verified email and active account with a profile</li>
+            <li>Global marketing opt-outs and weekly unsubscribes respected</li>
+            <li>Bounces and complaints excluded; one copy per email address</li>
+            <li>Eligibility checked again at dispatch; a frozen audience never expands</li>
+          </ul>
+          <p *ngIf="data.settings.enabled" class="muted small">
+            Pause automation before changing the audience.
+          </p>
+          <div class="actions">
+            <button type="button" (click)="saveSettings()" [disabled]="busy() || !settingsDirty()">
+              Save settings & audience</button
+            ><a routerLink="/email-preferences">Manage my weekly email preferences →</a>
+          </div>
+          <p *ngIf="settingsDirty()" class="unsaved">
+            Audience preview only. Save settings to apply this choice. Saving while paused sends no
+            email.
+          </p>
+        </section>
         <div class="settings-layout">
           <section class="panel">
             <h3>Weekly cadence</h3>
@@ -535,7 +598,9 @@
                   missingSetup().length
                     ? missingSetup().length +
                       (missingSetup().length === 1 ? ' step remaining' : ' steps remaining')
-                    : 'Ready to enable'
+                    : data.settings.enabled
+                      ? 'Setup complete'
+                      : 'Ready to enable'
                 }}</span>
               </div>
               <p class="muted small">
@@ -591,10 +656,10 @@
                 </p>
               </div>
               <div class="setup-action">
-                <h4>3. Check subscribers and enable</h4>
+                <h4>3. Check the audience and enable</h4>
                 <p class="muted small">
-                  At least one verified user must subscribe through Email preferences. Once enabled,
-                  editions send automatically at the saved schedule.
+                  Choose the audience above and save it. At least one eligible recipient is
+                  required. Once enabled, editions send automatically at the saved schedule.
                 </p>
                 <button
                   type="button"
@@ -604,34 +669,6 @@
                   {{ data.settings.enabled ? 'Pause automation' : 'Enable automation' }}
                 </button>
               </div>
-            </section>
-            <section class="panel">
-              <h3>Audience</h3>
-              <div class="audience-count">
-                <strong>{{ data.audience.eligible | number }}</strong
-                ><span>eligible weekly subscribers</span>
-              </div>
-              <p>
-                {{ data.audience.subscribed | number }} subscription records ·
-                {{ data.audience.profileAccounts | number }} accounts with profiles
-              </p>
-              <p class="muted small">
-                Account counts are not subscriber counts. A matching profile does not prove a person
-                is a subscriber.
-              </p>
-              <ul class="check-list">
-                <li>Explicit weekly-email permission recorded</li>
-                <li>Verified email and active account</li>
-                <li>Global marketing opt-outs respected</li>
-                <li>Unsubscribes, bounces, and complaints excluded</li>
-                <li>One copy per email address</li>
-                <li>Eligibility checked again at dispatch</li>
-              </ul>
-              <a routerLink="/email-preferences">Open my weekly email preferences →</a>
-              <p class="muted small">
-                Users can subscribe from their profile’s Email preferences link. Administrators
-                cannot silently opt everyone in.
-              </p>
             </section>
           </div>
         </div>
@@ -679,7 +716,10 @@
             <div>
               <span class="eyebrow">AT SEND TIME</span>
               <h3>Dispatch</h3>
-              <p>Check subscribers, queue recipients, and record each provider submission.</p>
+              <p>
+                Check the saved audience, queue eligible recipients, and record each provider
+                submission.
+              </p>
             </div>
             <div>
               <span class="eyebrow">AFTER DISPATCH</span>

@@ -271,3 +271,77 @@ test("activation checklist names each missing prerequisite and distinguishes tes
     ["event"],
   );
 });
+
+test("audience settings preserve the legacy subscriber default and reject unknown modes", () => {
+  const legacy = { ...settings };
+  delete legacy.audienceMode;
+  assert.equal(core.validateSettings(legacy).audienceMode, "subscribers");
+  assert.equal(
+    core.validateSettings({ ...settings, audienceMode: "all-users" }).audienceMode,
+    "all-users",
+  );
+  assert.throws(() =>
+    core.validateSettings({ ...settings, audienceMode: "everyone-ignoring-opt-outs" }),
+  );
+});
+test("all-users includes missing preferences while subscribers-only requires matching opt-in", () => {
+  assert.equal(
+    core.weeklyPreferenceAllows("all-users", "current-email", undefined, undefined),
+    true,
+  );
+  assert.equal(
+    core.weeklyPreferenceAllows("subscribers", "current-email", undefined, undefined),
+    false,
+  );
+  assert.equal(
+    core.weeklyPreferenceAllows(
+      "subscribers",
+      "current-email",
+      { emailHash: "current-email", subscribed: true },
+      undefined,
+    ),
+    true,
+  );
+  assert.equal(
+    core.weeklyPreferenceAllows(
+      "subscribers",
+      "current-email",
+      { emailHash: "old-email", subscribed: true },
+      undefined,
+    ),
+    false,
+  );
+});
+test("explicit unsubscribes and delivery suppressions win in both audience modes", () => {
+  for (const mode of ["all-users", "subscribers"]) {
+    assert.equal(
+      core.weeklyPreferenceAllows(
+        mode,
+        "email",
+        { emailHash: "email", subscribed: false },
+        undefined,
+      ),
+      false,
+    );
+    for (const suppression of [{ weeklyUnsubscribed: true }, { bounce: true }, { complaint: true }])
+      assert.equal(
+        core.weeklyPreferenceAllows(
+          mode,
+          "email",
+          { emailHash: "email", subscribed: true },
+          suppression,
+        ),
+        false,
+      );
+  }
+  assert.equal(
+    core.weeklyPreferenceAllows(
+      "all-users",
+      "new-email",
+      { emailHash: "old-email", subscribed: false },
+      undefined,
+    ),
+    true,
+    "an old email's unsubscribe cannot suppress a changed email address",
+  );
+});

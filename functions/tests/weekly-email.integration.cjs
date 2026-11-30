@@ -757,6 +757,82 @@ test("weekly email end-to-end lifecycle in isolated emulators", async (t) => {
     await api.weeklyEmailScheduler.run({});
     assert.equal((await db.doc(`weeklyEmailEditions/${e.id}`).get()).get("status"), "missed");
   });
+  await t.test(
+    "all-users can activate and deliver without separate opt-ins, with opt-outs and account exclusions preserved",
+    async () => {
+      await user("not-verified", "unverified@example.test");
+      await admin.auth().updateUser("not-verified", { emailVerified: false });
+      await user("disabled-account", "disabled@example.test");
+      await admin.auth().updateUser("disabled-account", { disabled: true });
+      await user("marketing-opt-out", "optout@example.test");
+      await db.doc("users/marketing-opt-out").update({ emailMarketingOptOut: true });
+      await admin
+        .auth()
+        .createUser({ uid: "no-profile", email: "no-profile@example.test", emailVerified: true });
+      let current = await api.getWeeklyEmailWorkspace.run({}, adminContext);
+      await assert.rejects(
+        api.saveWeeklyEmailSettings.run(
+          { settings: { ...current.settings, audienceMode: "all-users" } },
+          adminContext,
+        ),
+        /Pause automation/,
+      );
+      await api.saveWeeklyEmailSettings.run(
+        { settings: { ...current.settings, enabled: false } },
+        adminContext,
+      );
+      current = await api.getWeeklyEmailWorkspace.run({}, adminContext);
+      await api.saveWeeklyEmailSettings.run(
+        { settings: { ...current.settings, audienceMode: "all-users" } },
+        adminContext,
+      );
+      current = await api.getWeeklyEmailWorkspace.run({}, adminContext);
+      assert.equal(current.audience.eligible, 2);
+      assert.equal(current.audience.allUsersEligible, 2);
+      assert.equal(current.audience.subscriberEligible, 1);
+      assert.equal((await api.getWeeklyEmailPreference.run({}, adminContext)).subscribed, true);
+      assert.equal(
+        (await db.doc("weeklyEmailSubscribers/weekly-admin").get()).exists,
+        false,
+        "audience policy does not forge a consent record",
+      );
+      await api.saveWeeklyEmailSettings.run(
+        { settings: { ...current.settings, enabled: true } },
+        adminContext,
+      );
+      providerMode = 202;
+      const id = "all-users-test";
+      await stage(workspace.editions[0], feature, id);
+      const before = sent.length;
+      await api.deliverWeeklyEmail.run({ data: { editionId: id } });
+      await api.deliverWeeklyEmail.run({ data: { editionId: id } });
+      const messages = sent.slice(before);
+      assert.equal(messages.length, 2);
+      assert.deepEqual(
+        new Set(messages.map((m) => m.personalizations[0].to[0].email)),
+        new Set(["weekly-admin@example.test", "weekly-reader@example.test"]),
+      );
+      assert.equal(
+        (await db.doc(`weeklyEmailEditions/${id}`).get()).get("audienceMode"),
+        "all-users",
+      );
+      const adminMessage = messages.find(
+        (m) => m.personalizations[0].to[0].email === "weekly-admin@example.test",
+      );
+      const token = adminMessage.headers["List-Unsubscribe"].match(/token=([a-f0-9]+)/)[1];
+      assert.equal((await api.getWeeklyEmailPreference.run({ token }, {})).subscribed, true);
+      const result = response();
+      await api.unsubscribeWeeklyEmail({ method: "POST", query: { token } }, result);
+      assert.equal(result.code, 200);
+      assert.equal((await api.getWeeklyEmailPreference.run({}, adminContext)).subscribed, false);
+      assert.equal((await api.getWeeklyEmailWorkspace.run({}, adminContext)).audience.eligible, 1);
+      await stage(workspace.editions[0], feature, "all-users-after-unsubscribe");
+      const afterUnsubscribe = sent.length;
+      await api.deliverWeeklyEmail.run({ data: { editionId: "all-users-after-unsubscribe" } });
+      assert.equal(sent.length, afterUnsubscribe + 1);
+      assert.equal(sent.at(-1).personalizations[0].to[0].email, "weekly-reader@example.test");
+    },
+  );
   await admin.app().delete();
   mock.restoreAll();
 });

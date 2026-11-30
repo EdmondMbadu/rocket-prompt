@@ -441,6 +441,13 @@ export class AdminWeeklyEmailComponent {
       this.busy.set(false);
     }
   }
+  audiencePreviewCount(): number {
+    const audience = this.workspace()?.audience;
+    if (!audience) return 0;
+    return this.settings?.audienceMode === 'all-users'
+      ? (audience.allUsersEligible ?? 0)
+      : (audience.subscriberEligible ?? audience.eligible);
+  }
   async saveSettings(enable?: boolean): Promise<void> {
     if (!this.settings || this.busy()) return;
     const next = { ...this.settings, ...(enable !== undefined ? { enabled: enable } : {}) };
@@ -457,7 +464,7 @@ export class AdminWeeklyEmailComponent {
       next.enabled &&
       !this.workspace()?.settings.enabled &&
       !window.confirm(
-        'Enable automatic weekly emails for eligible subscribers at the displayed schedule? The system will send without weekly confirmation.',
+        `Enable weekly emails for ${this.workspace()?.audience.eligible || 0} eligible recipients (${next.audienceMode === 'all-users' ? 'all eligible users' : 'weekly subscribers only'})? Schedule: every ${this.days[next.dayOfWeek]} at ${next.time} in ${next.timezone}. Emails will send automatically without weekly confirmation.`,
       )
     )
       return;

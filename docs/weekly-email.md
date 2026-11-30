@@ -2,7 +2,7 @@
 
 The weekly workflow lives at `/admin/email-management`. The original collection campaigns, HTML template library, recipient filters, and manual sending API remain under **Manual campaigns & templates**.
 
-This implementation starts **paused**. Deploying it does not subscribe accounts or send a campaign. Existing account records are not treated as consent to weekly emails.
+This implementation starts **paused**. Deploying it does not subscribe accounts or send a campaign. The default audience remains Weekly subscribers only for compatibility. The admin can explicitly choose All eligible users to send to existing and future active, verified accounts with profiles, while preserving marketing opt-outs, weekly unsubscribes, and delivery suppressions. This policy does not create or rewrite user opt-in records.
 
 ## Administrator workflow
 
@@ -10,7 +10,7 @@ This implementation starts **paused**. Deploying it does not subscribe accounts 
 2. Click **Connect sender & delivery events** while paused. This saves the form, verifies the sender with SendGrid, imports the verified sender’s mailing address if empty (it appears in the email footer), creates or reuses the exact RocketPrompt webhook, enables signed delivery events, and saves its public verification key. Other webhooks are preserved. API keys stay in Firebase Secret Manager. The key must allow reading verified senders and reading/writing Event Webhooks; a mail-send-only key can still use **Manual connection / advanced settings**. There, configure the displayed URL with signature verification and processed, delivered, deferred, bounce, dropped, spam report, and unsubscribe events; save its base64 public key and the sender mailing address in RocketPrompt.
 3. Open an edition. Choose **Automatic** or **Admin override**, select a prompt or collection, and edit its outcome headline, subject, preheader, introduction, and weekly challenge. Save before sending a test. HTML and plain text previews use the server's delivery renderer. Test emails use `[TEST]`, have no production unsubscribe token, and do not advance an edition.
 4. Check the test inbox. Refresh the setup view after the signed provider event arrives. A successful test request and a cryptographically verified event correlated to that RocketPrompt test are both required for activation. SendGrid’s generic “Test Integration” event does not complete this check. The checklist names each outstanding requirement; the activation error also lists only missing steps.
-5. Readers can opt in at `/email-preferences`, linked from their own profile. Only a verified, active account with weekly consent and no applicable suppression is eligible. The admin page shows the actual eligible audience separately from account counts.
+5. In **Audience**, choose **All eligible users** for the existing and future user base, or **Weekly subscribers only** for a separate weekly opt-in. Counts for both are shown before saving. Both exclude unverified/disabled accounts, missing profiles, global marketing opt-outs, weekly unsubscribes, bounces, and complaints. Pause before changing audience mode, then save. Readers can manage their own preference at `/email-preferences`. A missing weekly preference is included only in All eligible users mode; explicit opt-outs always win. Counts describe the current audience; new users may join before a future edition’s audience is frozen.
 6. Enable automation when the setup checks pass. This is a standing authorization for scheduled weekly sends; no approval is required each Friday.
 
 The saved schedule and next edition are always visible. Dates include the timezone abbreviation. Schedule changes preserve edition identities and manual overrides. Changing the default feature type changes editable automatic editions only. Pausing or editing sender details does not reset custom per-edition send dates.
@@ -24,7 +24,7 @@ Email previews and sends include the hosted RocketPrompt logo and the selected f
 ## Server workflow
 
 - `weeklyEmailScheduler`: every minute, in UTC. Consults saved settings, prepares content within 24 hours, locks the content and sender snapshot at T−15 minutes, and enqueues dispatch at the saved send time. No browser needs to remain open.
-- `deliverWeeklyEmail`: authenticated Cloud Tasks worker. Snapshots the audience into persisted recipient records and processes up to 20 recipients per task. It rechecks pause status, subscription, marketing opt-outs, Auth eligibility, and public content before submission. Continuations and duplicate invocations use the same recipient ledger.
+- `deliverWeeklyEmail`: authenticated Cloud Tasks worker. Snapshots the audience into persisted recipient records and processes up to 20 recipients per task. It rechecks pause status, the selected audience policy, marketing opt-outs, Auth eligibility, and public content before submission. Each edition records its audience mode at snapshot creation; later continuation never adds recipients to a frozen audience. Continuations and duplicate invocations use the same recipient ledger.
 - `weeklyEmailEvents`: verifies SendGrid ECDSA signatures against the raw request body, correlates recipient and attempt IDs, deduplicates event IDs, updates delivery counts, and suppresses hard bounces/complaints/unsubscribes. It never trusts an unsigned delivery event.
 - `snapshotWeeklyEmailEngagement`: daily at 02:00 UTC. Retains up to 31 daily adjusted engagement snapshots per public prompt. Selection uses the collected engagement window, or adjusted lifetime counts until enough daily history exists.
 - `recordWeeklyEmailAction`: attributes distinct signed-in reader/prompt/action combinations during the seven days after an edition. Launches, copies, and newly created prompts are tracked separately. Attribution failures never fail the original prompt operation.
@@ -41,7 +41,7 @@ The dispatch window extends for 60 minutes after the scheduled time. No automati
 - **Delivered**: a signed provider event says the recipient's mail server accepted the message. This does not prove inbox placement or reading.
 - **Failed**: an explicit provider rejection. Only confirmed HTTP 429 rate-limit rejections, with fewer than three attempts and within the dispatch window, are eligible for the admin retry action.
 - **Unknown**: a timeout, interrupted submission, or uncertain result. These are never blindly retried. A later signed event can reconcile the record.
-- **Excluded**: consent, account, content, or send-window eligibility no longer permits submission.
+- **Excluded**: audience preference, account, content, or send-window eligibility no longer permits submission.
 
 This design does not promise exactly-once provider delivery. There is an unavoidable boundary between provider acceptance and storing the response. Ambiguous results are held to reduce duplicate emails. Pausing stops new submissions; already accepted messages cannot be recalled. Already-frozen recipient lists never gain new subscribers on continuation.
 
@@ -101,6 +101,6 @@ GCLOUD_PROJECT=demo-rocket-weekly \
 node --test functions/tests/weekly-email.integration.cjs
 ```
 
-The tests cover admin authorization, server-only data access, role escalation prevention, explicit subscription, opt-outs, activation checks, override isolation, stale edits, preview escaping, test isolation, signed events, duplicate delivery invocations, unsubscribe semantics, attribution deduplication, uncertain submissions, safe retries, pause/private-content stops, and missed windows.
+The tests cover both audience modes, activation and delivery to users without a separate weekly opt-in, explicit unsubscribe enforcement in All eligible users mode, protected legacy defaults, admin authorization, server-only data access, role escalation prevention, explicit subscription, opt-outs, activation checks, override isolation, stale edits, preview escaping, test isolation, signed events, duplicate delivery invocations, unsubscribe semantics, attribution deduplication, uncertain submissions, safe retries, pause/private-content stops, and missed windows.
 
 The HTML was reviewed in the browser at desktop and mobile email widths. On November 30, 2026, the image and guided setup update was deployed to RocketPrompt; one real admin test arrived in Gmail with the logo and prompt image visually verified, and the signed test-event handshake completed. Automation remained paused. Outlook and Apple Mail inbox rendering have not been verified.
