@@ -6,10 +6,10 @@ This implementation starts **paused**. Deploying it does not subscribe accounts 
 
 ## Administrator workflow
 
-1. Open **Schedule & audience**. Save the day, local time, named timezone, sender name, verified sender address, reply-to address, and a valid postal address. The default is Friday at 13:00 in `America/Los_Angeles`.
-2. Configure the signed SendGrid Event Webhook at the URL shown there. Select processed, delivered, deferred, bounce, dropped, spam report, and unsubscribe events. Save its base64 public verification key in the admin form; keep the existing SendGrid API key in Firebase Secret Manager.
+1. Open **Schedule & audience**. Review the day, time, timezone, sender name, verified sender email, and reply-to email. The default is Friday at 13:00 in `America/Los_Angeles`. Unsaved defaults are not configured settings.
+2. Click **Connect sender & delivery events** while paused. This saves the form, verifies the sender with SendGrid, imports the verified sender’s mailing address if empty (it appears in the email footer), creates or reuses the exact RocketPrompt webhook, enables signed delivery events, and saves its public verification key. Other webhooks are preserved. API keys stay in Firebase Secret Manager. The key must allow reading verified senders and reading/writing Event Webhooks; a mail-send-only key can still use **Manual connection / advanced settings**. There, configure the displayed URL with signature verification and processed, delivered, deferred, bounce, dropped, spam report, and unsubscribe events; save its base64 public key and the sender mailing address in RocketPrompt.
 3. Open an edition. Choose **Automatic** or **Admin override**, select a prompt or collection, and edit its outcome headline, subject, preheader, introduction, and weekly challenge. Save before sending a test. HTML and plain text previews use the server's delivery renderer. Test emails use `[TEST]`, have no production unsubscribe token, and do not advance an edition.
-4. Check the test inbox. Refresh the setup view after the signed provider event arrives. A successful test request and a cryptographically verified event are both required for activation.
+4. Check the test inbox. Refresh the setup view after the signed provider event arrives. A successful test request and a cryptographically verified event correlated to that RocketPrompt test are both required for activation. SendGrid’s generic “Test Integration” event does not complete this check. The checklist names each outstanding requirement; the activation error also lists only missing steps.
 5. Readers can opt in at `/email-preferences`, linked from their own profile. Only a verified, active account with weekly consent and no applicable suppression is eligible. The admin page shows the actual eligible audience separately from account counts.
 6. Enable automation when the setup checks pass. This is a standing authorization for scheduled weekly sends; no approval is required each Friday.
 
@@ -18,6 +18,8 @@ The saved schedule and next edition are always visible. Dates include the timezo
 **Upcoming weeks** prepares four dated editions. Open any edition to pin a feature just to that week. The same screen supports skipping/restoring and rescheduling a single unsent edition. The per-edition reschedule input uses the administrator's computer timezone and the resulting saved date is displayed in the configured edition timezone.
 
 Content becomes read-only 15 minutes before sending. To change a locked edition, explicitly **Pause & reopen**, then reschedule it at least 15 minutes into the future. Dispatched content cannot be edited. Unsaved changes never become the scheduled email; test sends are disabled while the editor has unsaved changes. Revision checks prevent one admin from overwriting another's work. Unchanged refreshes do not advance revisions.
+
+Email previews and sends include the hosted RocketPrompt logo and the selected feature’s HTTPS image, linked to that feature. Prompt images use `imageUrl`; collections use `heroImageUrl` with their first usable public prompt’s image as fallback. Images retain their proportions and include descriptive alt text. Readers whose email clients block images can still read the prompt and follow its text CTA. Add or change an image on the original prompt/collection, then refresh the admin workspace before testing. Editable editions refresh their content snapshots; locked or dispatched editions keep their frozen content.
 
 ## Server workflow
 
@@ -61,6 +63,7 @@ For a scoped backend deployment, select only these new exports with the Firebase
 ```text
 getWeeklyEmailWorkspace
 saveWeeklyEmailSettings
+configureWeeklyEmailProvider
 saveWeeklyEmailEdition
 previewWeeklyEmail
 testWeeklyEmail
@@ -75,7 +78,9 @@ snapshotWeeklyEmailEngagement
 recordWeeklyEmailAction
 ```
 
-Deploy `firestore.rules` with the backend before activation. Deploy Hosting after the production build: the new preferences route and `/api/weekly-email/unsubscribe` function rewrite are required by production email links. Do not deploy only the UI and assume backend scheduling is installed. The UI explains a missing-backend deployment and leaves manual campaigns accessible.
+For an existing weekly-email installation, this image/setup update requires scoped deployments of `getWeeklyEmailWorkspace`, `saveWeeklyEmailSettings`, `configureWeeklyEmailProvider`, `saveWeeklyEmailEdition`, `previewWeeklyEmail`, `testWeeklyEmail`, `weeklyEmailScheduler`, and `deliverWeeklyEmail`, followed by Hosting. No rules or index changes are needed for this update. The guided action is admin-only and never runs on page load. It keeps automation paused and does not send email or subscribe users.
+
+For a first installation, deploy `firestore.rules` with the backend before activation. Deploy Hosting after the production build: the new preferences route and `/api/weekly-email/unsubscribe` function rewrite are required by production email links. Do not deploy only the UI and assume backend scheduling is installed. The UI explains a missing-backend deployment and leaves manual campaigns accessible.
 
 The project needs Cloud Scheduler, Cloud Tasks, and the existing `SENDGRID_API_KEY` secret. Ensure the runtime identities that enqueue jobs (the scheduler, retry callable, and worker) can create tasks in the `deliverWeeklyEmail` queue, and that the queue dispatch identity can invoke that function. Follow Firebase's task queue IAM guidance; do not grant broad public invocation to the worker. Queue permissions should be scoped to the new queue/function where possible.
 
@@ -98,4 +103,4 @@ node --test functions/tests/weekly-email.integration.cjs
 
 The tests cover admin authorization, server-only data access, role escalation prevention, explicit subscription, opt-outs, activation checks, override isolation, stale edits, preview escaping, test isolation, signed events, duplicate delivery invocations, unsubscribe semantics, attribution deduplication, uncertain submissions, safe retries, pause/private-content stops, and missed windows.
 
-The HTML was reviewed in the browser at desktop and mobile email widths. Actual Gmail, Outlook and Apple Mail inbox rendering remains a release check using a real test email; no real email was sent during implementation.
+The HTML was reviewed in the browser at desktop and mobile email widths. On November 30, 2026, the image and guided setup update was deployed to RocketPrompt; one real admin test arrived in Gmail with the logo and prompt image visually verified, and the signed test-event handshake completed. Automation remained paused. Outlook and Apple Mail inbox rendering have not been verified.

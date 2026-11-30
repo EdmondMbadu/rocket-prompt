@@ -22,6 +22,7 @@ export interface WeeklyFeature {
   author: string;
   content: string;
   url: string;
+  imageUrl?: string;
   promptIds: string[];
   prompts: Array<{ id: string; title: string; content: string }>;
   score: number;
@@ -54,6 +55,96 @@ export const DAY = 86_400_000;
 export const LOCK_WINDOW = 15 * MINUTE;
 export const RECOVERY_WINDOW = 60 * MINUTE;
 export const APP_ORIGIN = "https://rocketprompt.io";
+export const EMAIL_LOGO_URL = `${APP_ORIGIN}/assets/rocket-logo.png`;
+
+/** Email images must be reachable without the reader's application session. */
+export function emailImageUrl(value: unknown): string {
+  if (typeof value !== "string" || !value.trim() || value.length > 4096) return "";
+  if (!/^(https:\/\/|\/)/i.test(value.trim())) return "";
+  try {
+    const url = new URL(value.trim(), APP_ORIGIN);
+    if (url.protocol !== "https:" || url.username || url.password) return "";
+    if (/^(localhost|127\.|\[?::1\]?)/i.test(url.hostname) || url.hostname.endsWith(".local"))
+      return "";
+    return url.href;
+  } catch {
+    return "";
+  }
+}
+
+export interface WeeklySetupCheck {
+  id: string;
+  label: string;
+  complete: boolean;
+  help: string;
+  section: "sender" | "test" | "webhook" | "audience";
+}
+export function weeklySetupChecks(
+  settings: WeeklySettings,
+  evidence: {
+    settingsSaved: boolean;
+    sendgrid: boolean;
+    lastTestAt: number;
+    lastWebhookAt: number;
+    eligible?: number;
+  },
+): WeeklySetupCheck[] {
+  return [
+    {
+      id: "sender",
+      label: "Save sender settings",
+      complete: evidence.settingsSaved,
+      help: "Save the sender name, email, reply-to address, and weekly schedule. Defaults shown in the form are not saved settings.",
+      section: "sender",
+    },
+    {
+      id: "sendgrid",
+      label: "Connect the SendGrid sending key",
+      complete: evidence.sendgrid,
+      help: "The server needs its SENDGRID_API_KEY secret. Do not paste an API key into this page.",
+      section: "sender",
+    },
+    {
+      id: "address",
+      label: "Save the sender mailing address",
+      complete: !!settings.postalAddress.trim(),
+      help: "This is the mailing address printed in the email footer, not an email address. Guided setup can import it from your verified SendGrid sender.",
+      section: "sender",
+    },
+    {
+      id: "webhook",
+      label: "Connect signed delivery events",
+      complete: !!settings.webhookPublicKey,
+      help: "SendGrid sends signed delivery, bounce, and unsubscribe events back to RocketPrompt. Guided setup configures the connection and saves its public verification key.",
+      section: "webhook",
+    },
+    {
+      id: "test",
+      label: "Send a RocketPrompt test email",
+      complete: evidence.lastTestAt > 0,
+      help: "Save an edition and send one test copy to your own inbox. This checks that SendGrid accepts this sender and template.",
+      section: "test",
+    },
+    {
+      id: "event",
+      label: "Receive a verified test-email event",
+      complete: evidence.lastWebhookAt > 0,
+      help: "After the RocketPrompt test, refresh to confirm a signed event arrived. SendGrid's generic Test Integration button does not replace this check.",
+      section: "webhook",
+    },
+    ...(evidence.eligible === undefined
+      ? []
+      : [
+          {
+            id: "audience",
+            label: "Have at least one eligible subscriber",
+            complete: evidence.eligible > 0,
+            help: "Account creation does not subscribe someone. A verified user must opt in from Email preferences in their profile.",
+            section: "audience" as const,
+          },
+        ]),
+  ];
+}
 
 export function escapeHtml(value: string): string {
   return value.replace(
@@ -345,6 +436,11 @@ export function renderWeeklyEmail(input: {
     text.length > max ? `${text.slice(0, max).trimEnd()}…` : text;
   const button = (label: string, url: string) =>
     `<table role="presentation" cellspacing="0" cellpadding="0"><tr><td bgcolor="#b72d36" style="border-radius:7px"><a href="${e(url)}" style="display:inline-block;padding:14px 23px;color:#ffffff;text-decoration:none;font-family:Arial,Helvetica,sans-serif;font-size:16px;font-weight:bold">${label} &rarr;</a></td></tr></table>`;
+  const imageUrl = emailImageUrl(f.imageUrl);
+  const featureImage = imageUrl
+    ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 24px"><tr><td><a href="${e(featureUrl)}"><img src="${e(imageUrl)}" alt="${e(f.title)}" width="544" style="display:block;width:100%;max-width:544px;height:auto;border:0;border-radius:8px"></a></td></tr></table>`
+    : "";
+  const brand = `<a href="${APP_ORIGIN}" style="display:inline-block;color:#172033;text-decoration:none"><img src="${EMAIL_LOGO_URL}" alt="RocketPrompt" width="210" height="89" style="display:block;width:210px;max-width:100%;height:auto;border:0"></a>`;
   const promptBlock = `<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td bgcolor="#fff2f0" style="padding:24px;border-left:3px solid #b72d36;border-radius:8px"><p style="margin:0 0 10px;color:#a32730;font-size:11px;font-weight:bold;letter-spacing:1px">THIS WEEK'S PROMPT</p>${c.headline && c.headline !== f.title ? `<h2 style="margin:0 0 8px;font-size:22px;line-height:1.3">${e(f.title)}</h2>` : ""}<p style="margin:0 0 18px;color:#596374;font-size:12px">${e(f.author)} &middot; ${e(f.tag)}</p><p style="margin:0;font-size:15px;line-height:1.8">${newline(excerpt(f.content, 1800))}</p>${f.content.length > 1800 ? '<p style="margin:12px 0 0;font-size:12px;color:#596374">Excerpt · Open the full prompt below.</p>' : ""}</td></tr></table>`;
   const collectionBlock = `<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td bgcolor="#172033" style="padding:28px;color:#ffffff;border-radius:8px"><p style="margin:0 0 12px;font-size:11px;letter-spacing:1px">COLLECTION OF THE WEEK</p><h2 style="margin:0;font-family:Georgia,serif;font-size:29px;font-weight:normal">${e(f.title)}</h2><p style="margin:14px 0 0;font-size:12px">${f.promptIds.length} public prompts &middot; ${e(f.author)}</p></td></tr></table><ol style="padding-left:22px;margin:24px 0">${f.prompts
     .slice(0, 3)
@@ -358,7 +454,7 @@ export function renderWeeklyEmail(input: {
     day: "numeric",
     year: "numeric",
   }).format(new Date(input.scheduledAt));
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${e(c.subject)}</title></head><body style="margin:0;padding:0;background:#f2f4f7;color:#172033;font-family:Arial,Helvetica,sans-serif"><div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent">${e(c.preheader)}</div><table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#f2f4f7"><tr><td align="center" style="padding:24px 12px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border:1px solid #e0e4eb;border-radius:10px"><tr><td style="padding:25px 28px;font-size:23px;font-weight:bold">RocketPrompt</td></tr><tr><td style="padding:13px 28px;border-top:1px solid #e0e4eb;border-bottom:1px solid #e0e4eb;font-size:11px;letter-spacing:1px;color:#596374">THE WEEKLY PROMPT &nbsp; &middot; &nbsp; ${e(date)}${input.test ? " · TEST EMAIL" : ""}</td></tr><tr><td style="padding:30px 28px"><p style="margin:0 0 12px;color:#a32730;font-size:11px;font-weight:bold;letter-spacing:1px">${f.type === "prompt" ? "ONE PROMPT. A NEW POSSIBILITY." : "ONE COLLECTION. YOUR NEXT WORKFLOW."}</p><h1 style="margin:0 0 24px;font-family:Georgia,serif;font-size:34px;line-height:1.2;font-weight:normal">${e(c.headline || f.title)}</h1><p style="margin:0 0 16px;font-size:16px;line-height:1.7">Hello ${e(input.firstName || "there")},</p><p style="margin:0 0 26px;font-size:16px;line-height:1.8;color:#465166">${newline(c.introduction)}</p>${f.type === "prompt" ? promptBlock : collectionBlock}<div style="height:24px;line-height:24px">&nbsp;</div>${button(f.type === "prompt" ? "Try this prompt" : "Explore the collection", featureUrl)}<p style="margin:12px 0 28px;font-size:12px;line-height:1.6;color:#596374">Open on RocketPrompt. Choose your AI or copy a prompt.</p><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding-top:25px;border-top:1px solid #e0e4eb"><p style="margin:0 0 9px;color:#a32730;font-size:11px;font-weight:bold;letter-spacing:1px">YOUR TURN</p><h2 style="margin:0 0 12px;font-family:Georgia,serif;font-size:25px;font-weight:normal">${input.hasPrompts ? "Make one small change." : "Your first prompt starts here."}</h2><p style="margin:0 0 15px;font-size:16px;line-height:1.7">${newline(c.challenge)}</p><a href="${e(createUrl)}" style="color:#a32730;font-size:15px;font-weight:bold">${input.hasPrompts ? "Make your own version" : "Create your first prompt"} &rarr;</a><p style="margin:12px 0 25px;font-size:12px;line-height:1.7;color:#596374">Publish it publicly if you'd like it considered for a future feature.</p></td></tr></table><p style="margin:0;font-size:13px;line-height:1.8;color:#596374">See what one good prompt can do.<br><strong>The RocketPrompt team</strong></p></td></tr><tr><td style="padding:22px 28px;border-top:1px solid #e0e4eb;text-align:center;color:#596374;font-size:12px;line-height:1.9">${input.test ? "This is a test email. Subscription preferences are unchanged." : "You're subscribed to The Weekly Prompt."}<br><a href="${e(input.unsubscribeUrl)}" style="color:#596374">Email preferences${input.test ? "" : " / Unsubscribe"}</a><br>${s.postalAddress ? newline(s.postalAddress) : "Sender postal address must be configured before activation."}</td></tr></table></td></tr></table></body></html>`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${e(c.subject)}</title></head><body style="margin:0;padding:0;background:#f2f4f7;color:#172033;font-family:Arial,Helvetica,sans-serif"><div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent">${e(c.preheader)}</div><table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#f2f4f7"><tr><td align="center" style="padding:24px 12px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border:1px solid #e0e4eb;border-radius:10px"><tr><td style="padding:18px 28px;font-size:23px;font-weight:bold">${brand}</td></tr><tr><td style="padding:13px 28px;border-top:1px solid #e0e4eb;border-bottom:1px solid #e0e4eb;font-size:11px;letter-spacing:1px;color:#596374">THE WEEKLY PROMPT &nbsp; &middot; &nbsp; ${e(date)}${input.test ? " · TEST EMAIL" : ""}</td></tr><tr><td style="padding:30px 28px"><p style="margin:0 0 12px;color:#a32730;font-size:11px;font-weight:bold;letter-spacing:1px">${f.type === "prompt" ? "ONE PROMPT. A NEW POSSIBILITY." : "ONE COLLECTION. YOUR NEXT WORKFLOW."}</p><h1 style="margin:0 0 24px;font-family:Georgia,serif;font-size:34px;line-height:1.2;font-weight:normal">${e(c.headline || f.title)}</h1><p style="margin:0 0 16px;font-size:16px;line-height:1.7">Hello ${e(input.firstName || "there")},</p><p style="margin:0 0 26px;font-size:16px;line-height:1.8;color:#465166">${newline(c.introduction)}</p>${featureImage}${f.type === "prompt" ? promptBlock : collectionBlock}<div style="height:24px;line-height:24px">&nbsp;</div>${button(f.type === "prompt" ? "Try this prompt" : "Explore the collection", featureUrl)}<p style="margin:12px 0 28px;font-size:12px;line-height:1.6;color:#596374">Open on RocketPrompt. Choose your AI or copy a prompt.</p><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding-top:25px;border-top:1px solid #e0e4eb"><p style="margin:0 0 9px;color:#a32730;font-size:11px;font-weight:bold;letter-spacing:1px">YOUR TURN</p><h2 style="margin:0 0 12px;font-family:Georgia,serif;font-size:25px;font-weight:normal">${input.hasPrompts ? "Make one small change." : "Your first prompt starts here."}</h2><p style="margin:0 0 15px;font-size:16px;line-height:1.7">${newline(c.challenge)}</p><a href="${e(createUrl)}" style="color:#a32730;font-size:15px;font-weight:bold">${input.hasPrompts ? "Make your own version" : "Create your first prompt"} &rarr;</a><p style="margin:12px 0 25px;font-size:12px;line-height:1.7;color:#596374">Publish it publicly if you'd like it considered for a future feature.</p></td></tr></table><p style="margin:0;font-size:13px;line-height:1.8;color:#596374">See what one good prompt can do.<br><strong>The RocketPrompt team</strong></p></td></tr><tr><td style="padding:22px 28px;border-top:1px solid #e0e4eb;text-align:center;color:#596374;font-size:12px;line-height:1.9">${input.test ? "This is a test email. Subscription preferences are unchanged." : "You're subscribed to The Weekly Prompt."}<br><a href="${e(input.unsubscribeUrl)}" style="color:#596374">Email preferences${input.test ? "" : " / Unsubscribe"}</a><br>${s.postalAddress ? newline(s.postalAddress) : "Sender postal address must be configured before activation."}</td></tr></table></td></tr></table></body></html>`;
   const text = `${input.test ? "[TEST] " : ""}THE WEEKLY PROMPT · ${date}\n\nHello ${input.firstName || "there"},\n\n${c.introduction}\n\n${f.title}\n${f.author}\n\n${
     f.type === "prompt"
       ? excerpt(f.content, 1800) +

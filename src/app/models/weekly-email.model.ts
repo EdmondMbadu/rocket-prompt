@@ -27,6 +27,7 @@ export interface WeeklyEmailFeature {
   description: string;
   content: string;
   url: string;
+  imageUrl?: string;
   promptIds: string[];
   prompts: Array<{ id: string; title: string; content: string }>;
   score: number;
@@ -49,12 +50,25 @@ export interface WeeklyEmailEdition {
   counts?: Record<string, number>;
   actions?: Record<string, number>;
 }
+export interface WeeklySetupCheck {
+  id: string;
+  label: string;
+  complete: boolean;
+  help: string;
+  section: 'sender' | 'test' | 'webhook' | 'audience';
+}
 export interface WeeklyEmailWorkspace {
   settings: WeeklyEmailSettings;
   editions: WeeklyEmailEdition[];
   features: WeeklyEmailFeature[];
   audience: { eligible: number; subscribed: number; profileAccounts: number };
-  setup: { sendgrid: boolean; lastTestAt: number; lastWebhookAt: number; webhookUrl: string };
+  setup: {
+    sendgrid: boolean;
+    lastTestAt: number;
+    lastWebhookAt: number;
+    webhookUrl: string;
+    checks?: WeeklySetupCheck[];
+  };
 }
 export interface WeeklyEmailRecipient {
   id: string;

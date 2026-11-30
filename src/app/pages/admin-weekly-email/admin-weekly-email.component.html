@@ -184,6 +184,16 @@
                     feature.type === 'prompt' ? 'PROMPT OF THE WEEK' : 'COLLECTION OF THE WEEK'
                   }}</span>
                   <h3>{{ feature.title }}</h3>
+                  <figure *ngIf="feature.imageUrl" class="feature-image">
+                    <img [src]="feature.imageUrl" [alt]="feature.title" loading="lazy" />
+                    <figcaption>
+                      Included in this email · shown at its original proportions
+                    </figcaption>
+                  </figure>
+                  <p *ngIf="!feature.imageUrl" class="muted small">
+                    This feature has no email-ready image. Add an image to the original prompt or
+                    collection to include one.
+                  </p>
                   <p class="muted">
                     {{ feature.author }} · {{ feature.tag
                     }}<span *ngIf="feature.type === 'collection'">
@@ -291,7 +301,9 @@
                 ><button
                   type="button"
                   (click)="sendTest()"
-                  [disabled]="busy() || dirty() || !edition.feature || !testEmail"
+                  [disabled]="
+                    busy() || dirty() || settingsDirty() || !edition.feature || !testEmail
+                  "
                 >
                   Send saved edition as a test
                 </button>
@@ -424,8 +436,8 @@
         <div class="section-intro">
           <h2>A visible, editable weekly mechanism</h2>
           <p class="muted">
-            These are saved server settings. The browser does not need to stay open for emails to
-            send.
+            Save the settings below to apply them. The browser does not need to stay open for emails
+            to send.
           </p>
         </div>
         <div class="settings-layout">
@@ -516,6 +528,83 @@
             </p>
           </section>
           <div>
+            <section class="panel setup-panel" aria-labelledby="setup-title">
+              <div class="section-heading">
+                <h3 id="setup-title">Set up automatic delivery</h3>
+                <span class="badge" [class.paused]="missingSetup().length > 0">{{
+                  missingSetup().length
+                    ? missingSetup().length +
+                      (missingSetup().length === 1 ? ' step remaining' : ' steps remaining')
+                    : 'Ready to enable'
+                }}</span>
+              </div>
+              <p class="muted small">
+                Complete these checks once before the first scheduled send. Changing the sender or
+                signing key requires a new test. The checklist reflects saved settings.
+              </p>
+              <ol class="setup-list">
+                <li *ngFor="let check of setupChecks()" [class.done]="check.complete">
+                  <strong
+                    >{{ check.complete ? '✓ Complete: ' : '○ To do: ' }}{{ check.label }}</strong
+                  >
+                  <small>{{ check.help }}</small>
+                </li>
+              </ol>
+              <div class="setup-action">
+                <h4>1. Connect your existing SendGrid sender</h4>
+                <p class="muted small">
+                  Uses the verified sender email entered on the left. Saves this form and imports
+                  the sender’s mailing address if the field is empty; that address appears publicly
+                  in the email footer. Creates or updates only the RocketPrompt delivery webhook and
+                  saves its public signing key.
+                </p>
+                <button
+                  type="button"
+                  class="primary"
+                  (click)="connectProvider()"
+                  [disabled]="busy() || data.settings.enabled || !data.setup.sendgrid"
+                >
+                  {{ busy() ? 'Working…' : 'Connect sender & delivery events' }}
+                </button>
+                <p *ngIf="data.settings.enabled" class="muted small">
+                  Pause automation before reconnecting.
+                </p>
+              </div>
+              <div class="setup-action">
+                <h4>2. Send one test, then check delivery</h4>
+                <p class="muted small">
+                  Open an edition, save any changes, and send a test to your inbox. Then refresh
+                  here. Signed events usually arrive shortly after SendGrid accepts the message.
+                </p>
+                <div class="actions">
+                  <button type="button" (click)="tab.set('edition')">
+                    Open edition & send test →</button
+                  ><button type="button" (click)="load()" [disabled]="busy() || settingsDirty()">
+                    Refresh setup status
+                  </button>
+                </div>
+                <p *ngIf="data.setup.lastTestAt" class="muted small">
+                  Test accepted: {{ formatDate(data.setup.lastTestAt) }}
+                </p>
+                <p *ngIf="data.setup.lastWebhookAt" class="muted small">
+                  Verified test event: {{ formatDate(data.setup.lastWebhookAt) }}
+                </p>
+              </div>
+              <div class="setup-action">
+                <h4>3. Check subscribers and enable</h4>
+                <p class="muted small">
+                  At least one verified user must subscribe through Email preferences. Once enabled,
+                  editions send automatically at the saved schedule.
+                </p>
+                <button
+                  type="button"
+                  (click)="toggleAutomation()"
+                  [disabled]="busy() || settingsDirty()"
+                >
+                  {{ data.settings.enabled ? 'Pause automation' : 'Enable automation' }}
+                </button>
+              </div>
+            </section>
             <section class="panel">
               <h3>Audience</h3>
               <div class="audience-count">
@@ -544,48 +633,12 @@
                 cannot silently opt everyone in.
               </p>
             </section>
-            <section class="panel">
-              <h3>Before enabling automation</h3>
-              <ul class="setup-list">
-                <li [class.done]="data.setup.sendgrid">
-                  {{ data.setup.sendgrid ? '✓' : '○' }} SendGrid API key configured
-                </li>
-                <li [class.done]="!!data.settings.postalAddress">
-                  {{ data.settings.postalAddress ? '✓' : '○' }} Sender postal address saved
-                </li>
-                <li [class.done]="!!data.settings.webhookPublicKey">
-                  {{ data.settings.webhookPublicKey ? '✓' : '○' }} Signed webhook key saved
-                </li>
-                <li [class.done]="!!data.setup.lastTestAt">
-                  {{ data.setup.lastTestAt ? '✓' : '○' }} Test accepted by SendGrid
-                  <small *ngIf="data.setup.lastTestAt">{{
-                    formatDate(data.setup.lastTestAt)
-                  }}</small>
-                </li>
-                <li [class.done]="!!data.setup.lastWebhookAt">
-                  {{ data.setup.lastWebhookAt ? '✓' : '○' }} Verified provider event received
-                </li>
-                <li [class.done]="data.audience.eligible > 0">
-                  {{ data.audience.eligible > 0 ? '✓' : '○' }} At least one eligible subscriber
-                </li>
-              </ul>
-              <p class="muted small">
-                Save sender or webhook changes while paused, send a test, then refresh to check the
-                verified event. Activation sends automatically at the saved schedule.
-              </p>
-              <button
-                type="button"
-                (click)="toggleAutomation()"
-                [disabled]="busy() || settingsDirty()"
-              >
-                {{ data.settings.enabled ? 'Pause automation' : 'Enable automation' }}
-              </button>
-            </section>
           </div>
         </div>
         <section class="panel">
-          <h3>Signed SendGrid delivery events</h3>
+          <h3>Manual connection / advanced settings</h3>
           <p class="muted">
+            Use this if guided setup is unavailable or your API key only has mail-send permission.
             In SendGrid, configure an Event Webhook with signature verification. Enable processed,
             delivered, deferred, bounce, dropped, spam report, and unsubscribe events.
           </p>
@@ -605,7 +658,9 @@
           </label>
           <p class="muted small">
             This is the public verification key, not an API key. Keep API keys in Firebase secrets.
-            Save settings above after changing this value.
+            Save settings above while paused after changing this value. Then send a test from
+            RocketPrompt and refresh the checklist; SendGrid’s generic Test Integration button does
+            not complete the test-email check.
           </p>
         </section>
         <section class="panel">

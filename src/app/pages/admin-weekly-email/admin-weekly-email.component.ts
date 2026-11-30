@@ -48,6 +48,19 @@ export class AdminWeeklyEmailComponent {
   readonly recipientsEdition = signal('');
   readonly dirty = signal(false);
   readonly settingsDirty = signal(false);
+  readonly setupChecks = computed(
+    () =>
+      this.workspace()?.setup.checks || [
+        {
+          id: 'backend',
+          label: 'Update the weekly-email backend',
+          complete: false,
+          help: 'Deploy the latest weekly-email functions and refresh to load the setup checklist and guided connection.',
+          section: 'sender' as const,
+        },
+      ],
+  );
+  readonly missingSetup = computed(() => this.setupChecks().filter((check) => !check.complete));
   readonly selectedEdition = computed(
     () => this.workspace()?.editions.find((e) => e.id === this.selectedId()) || null,
   );
@@ -431,6 +444,15 @@ export class AdminWeeklyEmailComponent {
   async saveSettings(enable?: boolean): Promise<void> {
     if (!this.settings || this.busy()) return;
     const next = { ...this.settings, ...(enable !== undefined ? { enabled: enable } : {}) };
+    if (next.enabled && !this.workspace()?.settings.enabled && this.missingSetup().length) {
+      this.tab.set('settings');
+      this.error.set(
+        `Automation is still paused. Complete the setup checklist: ${this.missingSetup()
+          .map((check) => check.label)
+          .join('; ')}.`,
+      );
+      return;
+    }
     if (
       next.enabled &&
       !this.workspace()?.settings.enabled &&
@@ -452,6 +474,7 @@ export class AdminWeeklyEmailComponent {
       );
     } catch (error) {
       this.error.set(this.message(error, 'Could not save weekly settings.'));
+      if (next.enabled) this.tab.set('settings');
     } finally {
       this.busy.set(false);
     }
@@ -467,6 +490,16 @@ export class AdminWeeklyEmailComponent {
   async sendTest(): Promise<void> {
     const edition = this.selectedEdition();
     if (!edition || this.busy()) return;
+    if (
+      this.settingsDirty() ||
+      this.setupChecks().some((check) => check.id === 'sender' && !check.complete)
+    ) {
+      this.tab.set('settings');
+      this.error.set(
+        'Save your sender settings before sending a test. Use guided setup to connect signed delivery events too.',
+      );
+      return;
+    }
     if (this.dirty()) {
       this.error.set(
         'Save your edition before sending a test so the preview and sent email match.',
@@ -481,6 +514,40 @@ export class AdminWeeklyEmailComponent {
       await this.load(false);
     } catch (error) {
       this.error.set(this.message(error, 'Could not send the test email.'));
+    } finally {
+      this.busy.set(false);
+    }
+  }
+  async connectProvider(): Promise<void> {
+    if (!this.settings || this.busy()) return;
+    this.busy.set(true);
+    this.error.set('');
+    this.notice.set('');
+    try {
+      const result = await this.service.configureProvider({ ...this.settings });
+      this.settingsDirty.set(false);
+      await this.load(false);
+      this.notice.set(result.message);
+    } catch (error) {
+      // A provider failure may happen after settings were saved. Reload revisions
+      // without discarding the admin's unsaved form, so retry never overwrites edits.
+      const data = await this.service.workspace().catch(() => null);
+      if (data) {
+        this.workspace.set(data);
+        if ((error as { details?: { settingsSaved?: boolean } }).details?.settingsSaved) {
+          this.settings = { ...data.settings };
+          this.settingsDirty.set(false);
+        } else {
+          this.settings = { ...this.settings, revision: data.settings.revision };
+          this.settingsDirty.set(true);
+        }
+      }
+      this.error.set(
+        this.message(
+          error,
+          'Could not connect SendGrid. Check the manual setup instructions below.',
+        ),
+      );
     } finally {
       this.busy.set(false);
     }

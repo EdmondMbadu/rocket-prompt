@@ -20,6 +20,9 @@ export class WeeklyEmailService {
   saveSettings(settings: WeeklyEmailSettings): Promise<{ success: boolean }> {
     return this.call('saveWeeklyEmailSettings', { settings });
   }
+  configureProvider(settings: WeeklyEmailSettings): Promise<{ message: string }> {
+    return this.call('configureWeeklyEmailProvider', { settings });
+  }
   saveEdition(input: {
     editionId: string;
     revision: number;

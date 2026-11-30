@@ -14,6 +14,9 @@ if (
 process.env.SENDGRID_API_KEY = "local-test-key-never-sent";
 const queued = [],
   sent = [];
+const setupRequests = [];
+let setupMode = 200;
+let providerHooks = [{ id: "other-hook", url: "https://other.example.test/events", enabled: true }];
 let providerMode = 202;
 let providerBeforeResponse = null;
 const https = require("node:https");
@@ -23,6 +26,52 @@ mock.method(https, "request", (options, callback) => {
   req.setTimeout = () => req;
   req.destroy = (error) => req.emit("error", error);
   req.end = (body) => {
+    if (options.path !== "/v3/mail/send") {
+      const request = {
+        method: options.method,
+        path: options.path,
+        body: body ? JSON.parse(body) : null,
+      };
+      setupRequests.push(request);
+      let result;
+      if (request.path === "/v3/verified_senders")
+        result = {
+          results: [
+            {
+              from_email: core.DEFAULT_SETTINGS.fromEmail,
+              verified: true,
+              address: "123 Verified Street",
+              city: "Test City",
+              country: "USA",
+            },
+          ],
+        };
+      else if (request.path.endsWith("/settings/all"))
+        result = { max_allowed: 2, webhooks: providerHooks };
+      else if (request.method === "POST") {
+        const hook = { ...request.body, id: "weekly-hook" };
+        providerHooks.push(hook);
+        result = hook;
+      } else if (request.path.includes("/signed/")) {
+        assert.equal(request.method, "PATCH");
+        providerHooks.find((h) => h.id === "weekly-hook").public_key = publicKeyBase64;
+        result = { public_key: publicKeyBase64 };
+      } else if (request.method === "PATCH") {
+        Object.assign(
+          providerHooks.find((h) => h.id === "weekly-hook"),
+          request.body,
+        );
+        result = {};
+      } else throw new Error("Unexpected setup request");
+      queueMicrotask(() => {
+        const res = new EventEmitter();
+        res.statusCode = setupMode;
+        callback(res);
+        res.emit("data", Buffer.from(JSON.stringify(result)));
+        res.emit("end");
+      });
+      return;
+    }
     sent.push(JSON.parse(body));
     queueMicrotask(async () => {
       if (providerBeforeResponse) await providerBeforeResponse(sent.at(-1));
@@ -173,6 +222,7 @@ test("weekly email end-to-end lifecycle in isolated emulators", async (t) => {
   for (let i = 0; i < 6; i++)
     await db.doc(`prompts/weekly-prompt-${i}`).set({
       title: `Weekly planning example ${i}`,
+      imageUrl: `https://images.example.test/prompt-${i}.png`,
       tag: `topic-${i}`,
       content:
         "Act as my planning partner. Ask me for my goals and unfinished work. Then return a list of three priorities and one first step for each. Ask clarifying questions instead of inventing missing details.",
@@ -196,6 +246,7 @@ test("weekly email end-to-end lifecycle in isolated emulators", async (t) => {
     });
   await db.doc("collections/weekly-kit").set({
     name: "Workflow kit",
+    heroImageUrl: "https://images.example.test/collection.png",
     tag: "work",
     promptIds: ["weekly-prompt-0", "weekly-prompt-1", "weekly-prompt-2", "private"],
     authorId: "weekly-admin",
@@ -299,9 +350,63 @@ test("weekly email end-to-end lifecycle in isolated emulators", async (t) => {
         { settings: { ...workspace.settings, enabled: true } },
         adminContext,
       ),
-      /Before enabling/,
+      /Complete these steps/,
     );
   });
+  await t.test("test sends require saved sender settings before contacting SendGrid", async () => {
+    const count = sent.length;
+    await assert.rejects(
+      api.testWeeklyEmail.run(
+        { editionId: workspace.editions[0].id, email: "weekly-admin@example.test" },
+        adminContext,
+      ),
+      /Save sender settings/,
+    );
+    assert.equal(sent.length, count);
+  });
+  await t.test(
+    "guided setup is admin-only, imports verified sender details, and preserves unrelated webhooks",
+    async () => {
+      await assert.rejects(
+        api.configureWeeklyEmailProvider.run({ settings: workspace.settings }, readerContext),
+        /Only administrators/,
+      );
+      await api.configureWeeklyEmailProvider.run({ settings: workspace.settings }, adminContext);
+      const saved = (await db.doc("weeklyEmailSettings/default").get()).data();
+      assert.equal(saved.enabled, false);
+      assert.equal(saved.postalAddress, "123 Verified Street\nTest City\nUSA");
+      assert.equal(saved.senderName, workspace.settings.senderName);
+      assert.equal(saved.webhookPublicKey, publicKeyBase64);
+      assert.equal(providerHooks.length, 2);
+      assert.deepEqual(providerHooks[0], {
+        id: "other-hook",
+        url: "https://other.example.test/events",
+        enabled: true,
+      });
+      assert.equal(providerHooks[1].enabled, true);
+      const before = setupRequests.length;
+      await assert.rejects(
+        api.configureWeeklyEmailProvider.run({ settings: workspace.settings }, adminContext),
+        /changed/,
+      );
+      assert.equal(setupRequests.length, before, "stale edits must not mutate provider settings");
+      const updated = await api.getWeeklyEmailWorkspace.run({}, adminContext);
+      await api.configureWeeklyEmailProvider.run({ settings: updated.settings }, adminContext);
+      assert.equal(providerHooks.length, 2, "reconnect reuses only the exact endpoint");
+      assert.equal(
+        setupRequests.filter((r) => r.path.includes("/signed/")).length,
+        1,
+        "existing signing keys are preserved",
+      );
+      setupMode = 403;
+      const latest = await api.getWeeklyEmailWorkspace.run({}, adminContext);
+      await assert.rejects(
+        api.configureWeeklyEmailProvider.run({ settings: latest.settings }, adminContext),
+        /denied setup access/,
+      );
+      setupMode = 200;
+    },
+  );
   await t.test(
     "saved admin override is scoped and stale revisions cannot overwrite it",
     async () => {
@@ -361,6 +466,13 @@ test("weekly email end-to-end lifecycle in isolated emulators", async (t) => {
       );
       assert.match(preview.html, /&lt;script&gt;/);
       assert.match(preview.html, /Create your first prompt/);
+      assert.match(preview.html, /rocket-logo.png/);
+      assert.match(preview.html, /images.example.test\/prompt-/);
+      assert.ok(edition.feature.imageUrl);
+      assert.equal(
+        current.features.find((f) => f.id === "weekly-kit").imageUrl,
+        "https://images.example.test/collection.png",
+      );
       const before = sent.length;
       await api.testWeeklyEmail.run(
         { editionId: edition.id, email: "weekly-admin@example.test" },
@@ -369,6 +481,10 @@ test("weekly email end-to-end lifecycle in isolated emulators", async (t) => {
       assert.equal(sent.length, before + 1);
       assert.equal(sent.at(-1).personalizations[0].to[0].email, "weekly-admin@example.test");
       assert.match(sent.at(-1).subject, /^\[TEST\]/);
+      assert.match(
+        sent.at(-1).content.find((c) => c.type === "text/html").value,
+        /images.example.test\/prompt-/,
+      );
       assert.equal(
         (await db.doc(`weeklyEmailEditions/${edition.id}`).get()).get("status"),
         "ready",

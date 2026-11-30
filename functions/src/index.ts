@@ -1839,6 +1839,7 @@ const weeklyEmail = createWeeklyEmailFunctions({
 });
 export const getWeeklyEmailWorkspace = weeklyEmail.getWeeklyEmailWorkspace;
 export const saveWeeklyEmailSettings = weeklyEmail.saveWeeklyEmailSettings;
+export const configureWeeklyEmailProvider = weeklyEmail.configureWeeklyEmailProvider;
 export const saveWeeklyEmailEdition = weeklyEmail.saveWeeklyEmailEdition;
 export const previewWeeklyEmail = weeklyEmail.previewWeeklyEmail;
 export const testWeeklyEmail = weeklyEmail.testWeeklyEmail;

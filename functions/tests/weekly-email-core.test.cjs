@@ -208,3 +208,66 @@ test("test email is visibly labeled and does not imply a subscription", () => {
   assert.match(r.html, /Subscription preferences are unchanged/);
   assert.doesNotMatch(r.html, /You're subscribed/);
 });
+
+test("email includes the hosted logo and a linked feature image at original proportions", () => {
+  const r = render({
+    feature: { ...feature, imageUrl: "https://images.example.com/prompt.png?a=1&b=2" },
+  });
+  assert.match(
+    r.html,
+    /src="https:\/\/rocketprompt.io\/assets\/rocket-logo.png" alt="RocketPrompt"/,
+  );
+  assert.match(r.html, /src="https:\/\/images.example.com\/prompt.png\?a=1&amp;b=2"/);
+  assert.match(r.html, /width="544" style="display:block;width:100%;max-width:544px;height:auto/);
+  const collection = render({
+    feature: { ...feature, type: "collection", imageUrl: "/assets/collection.png", prompts: [] },
+  });
+  assert.match(collection.html, /src="https:\/\/rocketprompt.io\/assets\/collection.png"/);
+  assert.equal(
+    (render().html.match(/<img /g) || []).length,
+    1,
+    "features without images still render with the logo",
+  );
+});
+test("image URLs reject unsafe protocols, local hosts, credentials, and malformed values", () => {
+  for (const imageUrl of [
+    undefined,
+    "",
+    "not an image URL",
+    "http://images.example.com/a.png",
+    "javascript:alert(1)",
+    "data:image/png;base64,xxx",
+    "https://localhost/a.png",
+    "https://127.0.0.1/a.png",
+    "https://[::1]/a.png",
+    "https://user:pass@example.com/a.png",
+    "https://bad host/a.png",
+  ]) {
+    assert.equal(core.emailImageUrl(imageUrl), "");
+    assert.equal(
+      (render({ feature: { ...feature, imageUrl } }).html.match(/<img /g) || []).length,
+      1,
+    );
+  }
+});
+test("activation checklist names each missing prerequisite and distinguishes test acceptance from signed events", () => {
+  const incomplete = core.weeklySetupChecks(settings, {
+    settingsSaved: false,
+    sendgrid: true,
+    lastTestAt: 0,
+    lastWebhookAt: 0,
+    eligible: 0,
+  });
+  assert.deepEqual(
+    incomplete.filter((c) => !c.complete).map((c) => c.id),
+    ["sender", "address", "webhook", "test", "event", "audience"],
+  );
+  const ready = core.weeklySetupChecks(
+    { ...settings, postalAddress: "A real mailing address", webhookPublicKey: "configured" },
+    { settingsSaved: true, sendgrid: true, lastTestAt: 1, lastWebhookAt: 0, eligible: 1 },
+  );
+  assert.deepEqual(
+    ready.filter((c) => !c.complete).map((c) => c.id),
+    ["event"],
+  );
+});

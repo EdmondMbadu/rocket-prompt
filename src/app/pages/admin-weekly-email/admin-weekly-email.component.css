@@ -712,3 +712,37 @@ td button {
     scroll-behavior: auto;
   }
 }
+
+.feature-image {
+  margin: 5px 0;
+  max-width: 320px;
+}
+.feature-image img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
+.feature-image figcaption {
+  margin-top: 7px;
+  font-size: 11px;
+  color: #606a7b;
+}
+.setup-list li {
+  padding: 10px 0;
+  border-bottom: 1px solid #e0e4eb;
+  line-height: 1.6;
+}
+.setup-list small {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+.setup-action {
+  padding-top: 6px;
+}
+.setup-action h4 {
+  margin: 0 0 8px;
+}
+.setup-action p {
+  margin-bottom: 10px;
+}

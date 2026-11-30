@@ -23,6 +23,8 @@ import {
   isPublicFeature,
   rankFeature,
   renderWeeklyEmail,
+  emailImageUrl,
+  weeklySetupChecks,
   sendTimeForWeek,
   upcomingSlots,
   validateCopy,
@@ -165,6 +167,7 @@ async function loadCatalog(): Promise<WeeklyFeature[]> {
         type: "prompt",
         title: d.title.slice(0, 180),
         content: d.content,
+        imageUrl: emailImageUrl(d.imageUrl),
         tag: typeof d.tag === "string" ? d.tag.slice(0, 100) : "Community",
         description: "",
         author: names.get(d.authorId) || "RocketPrompt community",
@@ -213,6 +216,7 @@ async function loadCatalog(): Promise<WeeklyFeature[]> {
         description: typeof d.blurb === "string" ? d.blurb.slice(0, 1200) : "",
         author: names.get(d.authorId) || "RocketPrompt community",
         content: "",
+        imageUrl: emailImageUrl(d.heroImageUrl) || items[0].imageUrl || "",
         url: `${APP_ORIGIN}/collections/${encodeURIComponent(doc.id)}`,
         promptIds: items.map((p) => p.id),
         prompts: items.slice(0, 3).map((p) => ({ id: p.id, title: p.title, content: p.content })),
@@ -459,6 +463,82 @@ function sendMessage(
     req.end(body);
   });
 }
+/** Used only by explicit admin setup; never exposes the API key to the browser. */
+interface SendgridSetupResponse {
+  id?: string;
+  public_key?: string;
+  max_allowed?: number;
+  webhooks?: Array<{ id?: string; url?: string; public_key?: string }>;
+  results?: Array<{
+    verified?: boolean;
+    from_email?: string;
+    address?: string;
+    address2?: string;
+    city?: string;
+    state?: string;
+    zip?: string;
+    country?: string;
+  }>;
+}
+function sendgridSetupRequest(
+  method: string,
+  path: string,
+  payload?: Record<string, unknown>,
+): Promise<SendgridSetupResponse> {
+  const apiKey = process.env.SENDGRID_API_KEY;
+  if (!apiKey)
+    fail(
+      "The server's SENDGRID_API_KEY secret is missing. Configure it before connecting delivery events.",
+    );
+  return new Promise((resolve, reject) => {
+    const body = payload ? JSON.stringify(payload) : undefined;
+    const req = https.request(
+      {
+        hostname: "api.sendgrid.com",
+        path: `/v3/${path}`,
+        method,
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+          ...(body ? { "Content-Length": Buffer.byteLength(body) } : {}),
+        },
+      },
+      (res) => {
+        let response = "";
+        res.on("data", (chunk) => {
+          response += chunk;
+        });
+        res.on("error", reject);
+        res.on("end", () => {
+          if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
+            reject(
+              new Error(
+                res.statusCode === 401 || res.statusCode === 403
+                  ? "SendGrid denied setup access. The server key needs verified-sender read access and Event Webhook read/write access. You can instead use the manual webhook settings below; mail-send access alone cannot configure webhooks."
+                  : `SendGrid setup returned HTTP ${res.statusCode || "unknown"}. Check your Event Webhook settings, then retry. Automation remains paused.`,
+              ),
+            );
+            return;
+          }
+          try {
+            resolve(response ? JSON.parse(response) : {});
+          } catch {
+            reject(
+              new Error("SendGrid returned an unreadable setup response. Retry the connection."),
+            );
+          }
+        });
+      },
+    );
+    req.setTimeout(15000, () =>
+      req.destroy(
+        new Error("SendGrid setup timed out. Refresh and retry; automation remains paused."),
+      ),
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+}
 export function createWeeklyEmailFunctions(deps: Dependencies) {
   const adminCall = (
     handler: (
@@ -521,10 +601,17 @@ export function createWeeklyEmailFunctions(deps: Dependencies) {
         lastTestAt: dateMillis(config.get("lastTestAt")),
         lastWebhookAt: dateMillis(config.get("lastWebhookAt")),
         webhookUrl: `https://us-central1-${process.env.GCLOUD_PROJECT || "rocket-prompt"}.cloudfunctions.net/weeklyEmailEvents`,
+        checks: weeklySetupChecks(s, {
+          settingsSaved: !!config.get("fromEmail"),
+          sendgrid: !!process.env.SENDGRID_API_KEY,
+          lastTestAt: dateMillis(config.get("lastTestAt")),
+          lastWebhookAt: dateMillis(config.get("lastWebhookAt")),
+          eligible,
+        }),
       },
     };
   });
-  const saveWeeklyEmailSettings = adminCall(async (data, uid) => {
+  const persistWeeklyEmailSettings = async (data: Record<string, unknown>, uid: string) => {
     const next = validateSettings(data.settings);
     if (next.webhookPublicKey) {
       try {
@@ -541,15 +628,17 @@ export function createWeeklyEmailFunctions(deps: Dependencies) {
     }
     if (next.enabled) {
       const old = await configRef().get();
-      if (
-        !process.env.SENDGRID_API_KEY ||
-        !next.postalAddress ||
-        !next.webhookPublicKey ||
-        !old.get("lastTestAt") ||
-        !old.get("lastWebhookAt")
-      )
-        fail(
-          "Before enabling: configure the sender address and signed webhook, save the postal address, send a successful test, and receive a verified webhook event.",
+      const missing = weeklySetupChecks(next, {
+        settingsSaved: !!old.get("fromEmail"),
+        sendgrid: !!process.env.SENDGRID_API_KEY,
+        lastTestAt: dateMillis(old.get("lastTestAt")),
+        lastWebhookAt: dateMillis(old.get("lastWebhookAt")),
+      }).filter((check) => !check.complete);
+      if (missing.length)
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          `Weekly automation is still paused. Complete these steps: ${missing.map((check) => check.label).join("; ")}.`,
+          { missingRequirements: missing },
         );
       if (
         old.get("webhookPublicKey") !== next.webhookPublicKey ||
@@ -648,6 +737,100 @@ export function createWeeklyEmailFunctions(deps: Dependencies) {
     });
     await ensureSlots(next);
     return { success: true };
+  };
+  const saveWeeklyEmailSettings = adminCall(persistWeeklyEmailSettings);
+  const configureWeeklyEmailProvider = adminCall(async (data, uid) => {
+    const next = validateSettings(data.settings);
+    const current = await configRef().get();
+    if (current.get("enabled") || next.enabled)
+      fail("Pause weekly automation before reconnecting the sender or delivery events.");
+    if ((current.get("revision") || 0) !== next.revision)
+      throw new functions.https.HttpsError(
+        "aborted",
+        "Settings changed in another session. Refresh before connecting.",
+      );
+    const senders = await sendgridSetupRequest("GET", "verified_senders");
+    const sender = (Array.isArray(senders.results) ? senders.results : []).find(
+      (item) =>
+        item.verified === true &&
+        typeof item.from_email === "string" &&
+        item.from_email.toLowerCase() === next.fromEmail.toLowerCase(),
+    );
+    if (!sender)
+      fail(
+        `Verify ${next.fromEmail} in SendGrid Sender Authentication before connecting. Choose that same sender email in the form.`,
+      );
+    if (!next.postalAddress.trim()) {
+      next.postalAddress = [
+        sender.address,
+        sender.address2,
+        [sender.city, sender.state, sender.zip].filter(Boolean).join(" "),
+        sender.country,
+      ]
+        .filter(Boolean)
+        .join("\n");
+      if (!next.postalAddress.trim())
+        fail(
+          "Your verified sender has no mailing address. Enter the sender's public mailing address in the form, then reconnect.",
+        );
+    }
+    const url = `https://us-central1-${process.env.GCLOUD_PROJECT || "rocket-prompt"}.cloudfunctions.net/weeklyEmailEvents`;
+    const events = {
+      url,
+      friendly_name: "RocketPrompt weekly email",
+      processed: true,
+      delivered: true,
+      deferred: true,
+      bounce: true,
+      dropped: true,
+      spam_report: true,
+      unsubscribe: true,
+      group_unsubscribe: true,
+    };
+    const existing = await sendgridSetupRequest("GET", "user/webhooks/event/settings/all");
+    const hooks = Array.isArray(existing.webhooks) ? existing.webhooks : [];
+    let hook = hooks.find((item) => item.url === url);
+    if (!hook) {
+      if (typeof existing.max_allowed === "number" && hooks.length >= existing.max_allowed)
+        fail(
+          "SendGrid's Event Webhook limit is reached. Free a webhook slot or configure the RocketPrompt endpoint manually. Existing webhooks have not been changed.",
+        );
+      hook = await sendgridSetupRequest("POST", "user/webhooks/event/settings", {
+        ...events,
+        enabled: false,
+      });
+    }
+    if (typeof hook.id !== "string" || !/^[a-zA-Z0-9_-]+$/.test(hook.id))
+      fail("SendGrid did not return a valid webhook ID. Check Event Webhooks and reconnect.");
+    const key = hook.public_key
+      ? { public_key: hook.public_key }
+      : await sendgridSetupRequest("PATCH", `user/webhooks/event/settings/signed/${hook.id}`, {
+          enabled: true,
+        });
+    if (typeof key.public_key !== "string" || !key.public_key)
+      fail(
+        "SendGrid did not return its public signing key. Check signature verification in Event Webhooks.",
+      );
+    next.webhookPublicKey = key.public_key;
+    // Save the verification key before enabling events, so the receiver is ready.
+    await persistWeeklyEmailSettings({ settings: next }, uid);
+    try {
+      await sendgridSetupRequest("PATCH", `user/webhooks/event/settings/${hook.id}`, {
+        ...events,
+        enabled: true,
+      });
+    } catch (error) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        `Sender settings were saved, but delivery events could not be enabled. Reconnect to retry. ${errorText(error)}`,
+        { settingsSaved: true },
+      );
+    }
+    return {
+      success: true,
+      message:
+        "Sender settings saved and signed delivery events connected. Automation is paused. Send a RocketPrompt test email next, then refresh the setup checklist.",
+    };
   });
   const saveWeeklyEmailEdition = adminCall(async (data, uid) => {
     if (!validId(data.editionId)) fail("Choose a valid edition.");
@@ -839,6 +1022,11 @@ export function createWeeklyEmailFunctions(deps: Dependencies) {
     )
       fail("Choose an edition and a valid test email address.");
     const s = await settings();
+    const savedSettings = await configRef().get();
+    if (!savedSettings.get("fromEmail"))
+      fail(
+        "Save sender settings in Schedule & audience before sending a test. Defaults displayed in the form have not been saved yet.",
+      );
     if (!process.env.SENDGRID_API_KEY) fail("SendGrid is not configured.");
     const doc = await editionsRef().doc(data.editionId).get();
     if (!doc.exists) fail("Edition not found.");
@@ -1559,6 +1747,7 @@ export function createWeeklyEmailFunctions(deps: Dependencies) {
   return {
     getWeeklyEmailWorkspace,
     saveWeeklyEmailSettings,
+    configureWeeklyEmailProvider,
     saveWeeklyEmailEdition,
     previewWeeklyEmail,
     testWeeklyEmail,
